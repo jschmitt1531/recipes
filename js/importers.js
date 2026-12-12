@@ -1,5 +1,7 @@
 // Reading recipes out of photos (OCR) and Word documents, plus image compression.
 // Heavy libraries load only when first used.
+import { layoutText, linesFromBlocks } from './ocr-layout.js';
+
 const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
 const MAMMOTH = 'https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js';
 
@@ -40,36 +42,190 @@ export async function compressImage(fileOrDataUrl, maxSide = 1400, quality = 0.7
   return out;
 }
 
-// Grayscale + contrast boost helps OCR on phone photos of recipe cards.
-async function prepForOcr(file) {
-  const img = await loadImage(await readAsDataURL(file));
-  const maxSide = 2200;
-  const k = Math.min(1, maxSide / Math.max(img.width, img.height));
+// ---------------------------------------------------------------- photo reading (OCR)
+// Pipeline: load (phone orientation respected) -> scale -> even out shadows -> find which way
+// is up -> read with deskew -> rebuild the layout from word positions (ocr-layout.js).
+
+let workerP = null, idleTimer = null, progressCb = null;
+async function getWorker() {
+  clearTimeout(idleTimer);
+  if (!workerP) {
+    workerP = (async () => {
+      await loadScript(TESSERACT);
+      return window.Tesseract.createWorker('eng', 1, {
+        logger: (m) => { if (m.status === 'recognizing text' && progressCb) progressCb(m.progress); },
+      });
+    })().catch((e) => { workerP = null; throw e; });
+  }
+  return workerP;
+}
+function releaseWorkerSoon() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(async () => { const w = workerP; workerP = null; if (w) (await w).terminate(); }, 90000);
+}
+
+// Draw the photo upright (browsers apply the phone's EXIF rotation), scaled so text is big enough.
+function photoCanvas(img, maxSide, minSide = 0) {
+  let k = Math.min(1, maxSide / Math.max(img.width, img.height));
+  if (Math.max(img.width, img.height) * k < minSide) k = minSide / Math.max(img.width, img.height);
   const c = document.createElement('canvas');
   c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
   const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, 0, 0, c.width, c.height);
-  const d = ctx.getImageData(0, 0, c.width, c.height);
-  const px = d.data;
-  let sum = 0;
-  for (let i = 0; i < px.length; i += 4) { const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; px[i] = px[i + 1] = px[i + 2] = g; sum += g; }
-  const mean = sum / (px.length / 4);
-  for (let i = 0; i < px.length; i += 4) { const v = Math.max(0, Math.min(255, (px[i] - mean) * 1.6 + 150)); px[i] = px[i + 1] = px[i + 2] = v; }
-  ctx.putImageData(d, 0, 0);
   return c;
 }
+function rotated(src, deg) {
+  if (!deg) return src;
+  const c = document.createElement('canvas');
+  const swap = deg % 180 !== 0;
+  c.width = swap ? src.height : src.width; c.height = swap ? src.width : src.height;
+  const ctx = c.getContext('2d');
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate((deg * Math.PI) / 180);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
+}
+// Grayscale, then divide by a heavily blurred copy: removes shadows, glare and uneven light
+// (very common on phone photos of cards and books) while keeping the letters' edges.
+function evenOutLight(src) {
+  const w = src.width, h = src.height;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(src, 0, 0);
+  const img = ctx.getImageData(0, 0, w, h);
+  const px = img.data;
+  // background estimate: shrink a lot, blur, grow back
+  const sw = Math.max(8, Math.round(w / 28)), sh = Math.max(8, Math.round(h / 28));
+  const small = document.createElement('canvas'); small.width = sw; small.height = sh;
+  const sctx = small.getContext('2d', { willReadFrequently: true });
+  sctx.filter = 'blur(2px)';
+  sctx.drawImage(src, 0, 0, sw, sh);
+  const big = document.createElement('canvas'); big.width = w; big.height = h;
+  const bctx = big.getContext('2d', { willReadFrequently: true });
+  bctx.imageSmoothingQuality = 'high';
+  bctx.drawImage(small, 0, 0, w, h);
+  const bg = bctx.getImageData(0, 0, w, h).data;
+  const n = w * h;
+  const raw = new Uint8ClampedArray(px);
+  for (let k = 0, i = 0; k < n; k++, i += 4) {
+    const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    const b = 0.299 * bg[i] + 0.587 * bg[i + 1] + 0.114 * bg[i + 2];
+    let v = b > 8 ? (g / b) * 255 : g; // paper -> white, ink stays dark
+    v = 255 * Math.pow(Math.min(1, Math.max(0, (v - 40) / 205)), 1.4); // gentle curve keeps thin strokes
+    px[i] = px[i + 1] = px[i + 2] = v;
+  }
+  c.darkBoxes = findDarkBoxes(raw, w, h);
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+// Solid dark boxes (e.g. the white-on-blue title box on meal-kit cards). Text there is light
+// on dark, which the reader can't see after evening out the light, so those boxes are read
+// again separately with the colours reversed. Busy dark areas (food photos) are skipped.
+function findDarkBoxes(px, w, h) {
+  // A tile is part of a solid dark box when most of its pixels are dark and those dark pixels
+  // are nearly the same shade (the light lettering is the minority and is ignored). Tiles only
+  // join a box if their colour matches, so a blue title box isn't merged with a dark food photo.
+  const T = Math.max(16, Math.round(Math.max(w, h) / 60));
+  const tw = Math.ceil(w / T), th = Math.ceil(h / T);
+  const ok = new Uint8Array(tw * th), col = new Float32Array(tw * th * 3);
+  for (let ty = 0; ty < th; ty++) for (let tx = 0; tx < tw; tx++) {
+    let s1 = 0, s2 = 0, nd = 0, c = 0, R = 0, Gs = 0, Bs = 0;
+    for (let y = ty * T; y < Math.min(h, ty * T + T); y += 2) for (let x = tx * T; x < Math.min(w, tx * T + T); x += 2) {
+      const i = (y * w + x) * 4, v = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; c++;
+      if (v < 110) { nd++; s1 += v; s2 += v * v; R += px[i]; Gs += px[i + 1]; Bs += px[i + 2]; }
+    }
+    const t = ty * tw + tx;
+    if (nd > 1) {
+      const m = s1 / nd, sd = Math.sqrt(Math.max(0, s2 / nd - m * m));
+      ok[t] = nd >= c * 0.55 && sd < 14 ? 1 : 0;
+      col[t * 3] = R / nd; col[t * 3 + 1] = Gs / nd; col[t * 3 + 2] = Bs / nd;
+    }
+  }
+  const same = (a, b) => Math.abs(col[a * 3] - col[b * 3]) < 14 && Math.abs(col[a * 3 + 1] - col[b * 3 + 1]) < 14 && Math.abs(col[a * 3 + 2] - col[b * 3 + 2]) < 14;
+  const seen = new Uint8Array(tw * th), boxes = [];
+  for (let i = 0; i < tw * th; i++) {
+    if (seen[i] || !ok[i]) continue;
+    const stack = [i]; seen[i] = 1;
+    let x0 = tw, y0 = th, x1 = 0, y1 = 0, count = 0;
+    while (stack.length) {
+      const k = stack.pop(), x = k % tw, y = (k / tw) | 0;
+      count++;
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const xx = x + dx, yy = y + dy, kk = yy * tw + xx;
+        if (xx >= 0 && yy >= 0 && xx < tw && yy < th && !seen[kk] && ok[kk] && same(k, kk)) { seen[kk] = 1; stack.push(kk); }
+      }
+    }
+    const fill = count / ((x1 - x0 + 1) * (y1 - y0 + 1));
+    if (count >= tw * th * 0.012 && count <= tw * th * 0.5 && fill > 0.6) {
+      boxes.push({ x: x0 * T, y: y0 * T, w: Math.min(w, (x1 + 1) * T) - x0 * T, h: Math.min(h, (y1 + 1) * T) - y0 * T, count });
+    }
+  }
+  return boxes.sort((a, b) => b.count - a.count).slice(0, 2);
+}
+// Read a light-on-dark box from the original photo with colours reversed; return its words
+// in page coordinates.
+async function readDarkBox(worker, photo, box) {
+  const c = document.createElement('canvas');
+  c.width = box.w; c.height = box.h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(photo, box.x, box.y, box.w, box.h, 0, 0, box.w, box.h);
+  const img = ctx.getImageData(0, 0, box.w, box.h), px = img.data;
+  let lo = 255, hi = 0;
+  for (let i = 0; i < px.length; i += 4) { const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; px[i] = g; lo = Math.min(lo, g); hi = Math.max(hi, g); }
+  for (let i = 0; i < px.length; i += 4) { const v = 255 - ((px[i] - lo) / Math.max(1, hi - lo)) * 255; px[i] = px[i + 1] = px[i + 2] = v; }
+  ctx.putImageData(img, 0, 0);
+  const { data } = await worker.recognize(c, {}, { text: false, blocks: true });
+  return linesFromBlocks(data.blocks).map((l) => ({ words: l.words.map((wd) => ({ ...wd, x0: wd.x0 + box.x, x1: wd.x1 + box.x, y0: wd.y0 + box.y, y1: wd.y1 + box.y })) }));
+}
 
-export async function ocrImage(file, onProgress) {
-  onProgress && onProgress(0, 'Loading the text reader…');
-  await loadScript(TESSERACT);
-  const canvas = await prepForOcr(file);
-  const worker = await window.Tesseract.createWorker('eng', 1, {
-    logger: (m) => { if (m.status === 'recognizing text' && onProgress) onProgress(m.progress, 'Reading the recipe…'); },
-  });
+// How "readable" a quick OCR pass is: confident words that look like real words.
+function readability(data) {
+  const ws = (data.words || []).filter((w) => w.confidence >= 60 && /\p{L}{3,}/u.test(w.text) && /[aeiouy]/i.test(w.text));
+  return ws.reduce((s, w) => s + w.text.length, 0);
+}
+
+// Returns { text, title, confidence (0-100), rotation (degrees turned) }.
+export async function ocrImage(file, onProgress, opts = {}) {
+  const say = (p, msg) => onProgress && onProgress(p, msg);
+  say(0, 'Loading the text reader…');
+  const img = await loadImage(await readAsDataURL(file));
+  const worker = await getWorker();
   try {
-    const { data } = await worker.recognize(canvas);
-    return data.text || '';
-  } finally { worker.terminate(); }
+    // 1) Which way is up? Quick low-resolution reads at each angle; upright photos stop early.
+    say(0, 'Checking which way up the photo is…');
+    const quick = evenOutLight(photoCanvas(img, 1100));
+    let best = { deg: 0, score: -1 };
+    if (opts.rotation != null) best = { deg: opts.rotation, score: 0 };
+    else for (const deg of [0, 90, 270, 180]) {
+      const { data } = await worker.recognize(rotated(quick, deg), {}, { text: false, blocks: true });
+      const score = readability({ words: linesFromBlocks(data.blocks).flatMap((l) => l.words.map((w) => ({ text: w.text, confidence: w.conf }))) });
+      if (score > best.score) best = { deg, score };
+      if (deg === 0 && score > 400) break; // clearly upright and readable
+      if (deg === 270 && best.score > 150) break; // found a good sideways reading; skip upside-down
+    }
+    // 2) Full-quality read, straightened.
+    say(0, 'Reading the recipe…');
+    const photo = rotated(photoCanvas(img, 3000, 1800), best.deg);
+    const prepared = evenOutLight(photo);
+    progressCb = (p) => say(p, 'Reading the recipe…');
+    const { data } = await worker.recognize(prepared, { rotateAuto: true }, { text: true, blocks: true });
+    progressCb = null;
+    let lines = linesFromBlocks(data.blocks);
+    // 3) Light-on-dark boxes (title boxes) read separately and slotted in.
+    for (const box of prepared.darkBoxes || []) {
+      const inside = (l) => { const ws = l.words; if (!ws.length) return false; const cx = (ws[0].x0 + ws[ws.length - 1].x1) / 2, cy = (ws[0].y0 + ws[0].y1) / 2; return cx > box.x && cx < box.x + box.w && cy > box.y && cy < box.y + box.h; };
+      const extra = await readDarkBox(worker, photo, box);
+      if (extra.some((l) => l.words.some((wd) => wd.conf >= 70 && /\p{L}{3,}/u.test(wd.text)))) lines = lines.filter((l) => !inside(l)).concat(extra);
+    }
+    const { text, title } = layoutText(lines, { width: prepared.width, height: prepared.height });
+    return { text, title, confidence: Math.round(data.confidence || 0), rotation: best.deg, lines, page: { width: prepared.width, height: prepared.height } };
+  } finally {
+    progressCb = null;
+    releaseWorkerSoon();
+  }
 }
 
 // Word (.docx) -> { blocks: [{ level, text }], text }. level is 1-6 for headings, 0 otherwise.
@@ -105,3 +261,6 @@ export async function readWordDocument(file) {
 export async function readWordFile(file) { return (await readWordDocument(file)).text; }
 
 export async function readTextFile(file) { return file.text(); }
+
+// for tests
+export const _internals = { photoCanvas, evenOutLight, findDarkBoxes, rotated };

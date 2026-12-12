@@ -2,6 +2,7 @@
 import { parseNumber, formatQty, massOf, normalizeUnit, formatGrams } from '../js/units.js';
 import { parseIngredientLine, parseRecipeText, splitSteps, splitCookbook, splitTitle } from '../js/parse.js';
 import { detectProtein, detectCourse, proteinOf, COURSES, PROTEINS } from '../js/categories.js';
+import { layoutText, repairLine } from '../js/ocr-layout.js';
 import { addToList, combineQty, aisleFor, itemKey, AISLE_ORDER } from '../js/grocery.js';
 
 let pass = 0, fail = 0;
@@ -192,6 +193,55 @@ t('course detection', () => {
   eq(detectCourse({ title: 'Banana Bread' }), 'Bread'); eq(detectCourse({ title: 'Gravy' }), 'Sauce');
   eq(detectCourse({ title: 'Chocolate Pretzels' }), 'Snack'); eq(detectCourse({ title: 'Red coconut curry' }), 'Main');
   eq(detectCourse({ title: 'Something', courseHint: 'Main' }), 'Main');
+});
+
+// ---- photo reader layout (synthetic word boxes)
+const W = (text, x0, y0, h = 20, conf = 92) => ({ text, conf, x0, y0, x1: x0 + text.length * h * 0.5, y1: y0 + h });
+const line = (...words) => ({ words });
+const rowAt = (y, x, str, h = 20, conf = 92) => { let cx = x; return line(...str.split(' ').map((t) => { const w = W(t, cx, y, h, conf); cx = w.x1 + h * 0.35; return w; })); };
+t('photo reader: title by size, columns kept apart, junk dropped', () => {
+  const lines = [
+    rowAt(40, 100, 'Sunday Pot Roast', 60),
+    rowAt(200, 60, '2 lb chuck roast'), rowAt(200, 700, 'Brown the roast on all sides in a hot pan.'),
+    rowAt(240, 60, '3 carrots, sliced'), rowAt(240, 700, 'Add the carrots and onion and cover.'),
+    rowAt(280, 60, '1 onion'), rowAt(280, 700, 'Cook 3 hours at 300 degrees until tender.'),
+    rowAt(330, 60, 'gE. ~ NLS || qr', 20, 12), // gibberish from a photo
+  ];
+  const { text, title } = layoutText(lines, { width: 1400, height: 900 });
+  eq(title, 'Sunday Pot Roast');
+  const ls = text.split('\n').filter(Boolean);
+  eq(ls[0], 'Sunday Pot Roast');
+  ok(ls.indexOf('1 onion') < ls.findIndex((l) => l.startsWith('Brown the roast')), 'left column before right column: ' + JSON.stringify(ls));
+  ok(!/NLS|qr/.test(text), 'gibberish removed');
+});
+t('photo reader: ingredient grid rows split into items; wrapped item joined', () => {
+  const lines = [
+    rowAt(100, 40, 'Ingredients', 28),
+    line(...rowAt(160, 40, '3 oz Prosciutto').words, ...rowAt(160, 500, '¾ lb Gnocchi').words, ...rowAt(160, 960, '½ lb Brussels').words),
+    rowAt(186, 960, 'Sprouts'),
+    line(...rowAt(240, 40, '1 Lemon').words, ...rowAt(240, 500, '2 cloves Garlic').words, ...rowAt(240, 960, '1 Tbsp Honey').words),
+  ];
+  const { text } = layoutText(lines, { width: 1400, height: 400 });
+  const ls = text.split('\n').filter(Boolean);
+  ok(ls.includes('½ lb Brussels Sprouts'), 'wrapped item joined: ' + JSON.stringify(ls));
+  for (const it of ['3 oz Prosciutto', '¾ lb Gnocchi', '1 Lemon', '2 cloves Garlic', '1 Tbsp Honey']) ok(ls.includes(it), 'has ' + it);
+});
+t('photo reader: big ALL-CAPS header is skipped for the recipe name below it', () => {
+  const lines = [rowAt(20, 300, 'GOURMET II', 50), rowAt(90, 330, 'SOUPS', 60), rowAt(200, 80, 'Onion Soup Gratini', 22), rowAt(260, 300, '3 lbs. onions'), rowAt(290, 300, '1 T. flour')];
+  eq(layoutText(lines, { width: 1000, height: 600 }).title, 'Onion Soup Gratini');
+});
+t('photo reader: misread fractions, units and boilerplate are repaired', () => {
+  eq(repairLine('Ya Ib Brussels Sprouts'), '½ lb Brussels Sprouts');
+  eq(repairLine('Yu cup Grated Romano'), '¼ cup Grated Romano');
+  eq(repairLine('10z Butter'), '1 oz Butter');
+  eq(repairLine('J 1Lemon'), '1 Lemon');
+  eq(repairLine('WEN diy a 34 lb Gnocchi'), '¾ lb Gnocchi');
+  eq(repairLine('(1) Prepare the ingredients'), '1. Prepare the ingredients');
+  eq(repairLine('e Wash and dry the produce.'), '• Wash and dry the produce.');
+  eq(repairLine('@ delish.com/holiday-recipes/christmas'), 'Source: delish.com');
+  eq(repairLine('Preheat to 35O°F'), 'Preheat to 350°F');
+  const { text } = layoutText([rowAt(10, 10, '2 cups flour'), rowAt(50, 10, 'Produced in a facility that processes shellfish')], { width: 800, height: 200 });
+  ok(!/facility/.test(text), 'boilerplate removed');
 });
 
 console.log(`\n${pass}/${pass + fail} tests passed`);

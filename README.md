@@ -2,7 +2,7 @@
 
 A shared family recipe book that works like an app on phones, tablets and computers, without an App Store, and free.
 
-- **Add recipes from anywhere:** take a photo of a recipe card or cookbook page (the text is read automatically), open a Word document (`.docx`), paste text, or type it in. The original photo is kept with the recipe.
+- **Add recipes from anywhere:** take photos of a recipe card or cookbook page (the text is read automatically), open a Word document (`.docx`), paste text, or type it in. A recipe can have **several photos** (front and back of a card, two pages): add them in one go or one at a time, put them in order, and each is read and kept with the recipe.
 - **Whole cookbooks at once:** open a Word file with many recipes, one heading per recipe. Every recipe is found, sorted into a course, and shown in a list to check before importing all of them. Titles like “Stuffing-mom/dad” or “Potato pie-nanny’s” fill in **whose recipe** it is.
 - **Ingredients with weights:** every ingredient shows its amount and its **mass in grams**. Weights come from standard kitchen charts (for example, 1 cup flour ≈ 125 g). Tap any weight to enter the exact one. Switch between *Cups & spoons* and *Grams*.
 - **Servings scaler:** use − / + and every amount and weight updates.
@@ -59,7 +59,7 @@ These are enforced by `firestore.rules` on Google's servers, not just hidden in 
 
 ## Good to know
 
-- **Reading photos:** the text reader (Tesseract) runs on your device and works well on printed recipes and screenshots. Handwritten cards are hit and miss: check the text it finds, fix it, then press *Make recipe*. The original photo is always saved with the recipe.
+- **Reading photos:** the text reader (Tesseract) runs on your device. Before reading it turns sideways photos upright, straightens slight tilts, evens out shadows and glare, re-reads light-on-dark title boxes, keeps columns apart, drops gibberish from food pictures and logos, and fixes common misreads of fractions (½ ¼ ¾) and units. Printed recipes, cookbook pages, meal-kit cards and screenshots read well; handwriting is hit and miss. Always check the text before pressing *Make recipe*; every photo is kept with the recipe. For best results: good light, page flat, straight on, filling the frame.
 - **Word files:** `.docx` is supported. Older `.doc` files: open them in Word or Google Docs and *Save as* `.docx`.
 - **Weights:** marked ≈ when estimated. A dashed outline means the ingredient wasn't in the chart (it is estimated as water), so tap it to set the real weight. Weights you enter are saved for everyone.
 - **Grocery lists** are personal: each person has their own.
@@ -75,7 +75,8 @@ These are enforced by `firestore.rules` on Google's servers, not just hidden in 
 | `js/parse.js` | Turns pasted, OCR or Word text into title, ingredients, steps and notes |
 | `js/categories.js` | Courses and main ingredients, with auto-detection |
 | `js/grocery.js` | Combining ingredients and sorting them by aisle |
-| `js/importers.js` | Photo OCR (Tesseract.js), Word (mammoth.js), image compression |
+| `js/importers.js` | Photo reading (Tesseract.js) with orientation, shadow and dark-box handling; Word (mammoth.js); image compression |
+| `js/ocr-layout.js` | Rebuilds recipe text from the photo reader's word positions: columns, title, junk, fraction and unit repairs |
 | `firestore.rules` | Security rules for the shared database |
 | `sw.js`, `manifest.webmanifest`, `icon*.{svg,png}` | Offline support and home-screen install |
 | Testing | Set `emulator: true` in the config to point the app at the local Firebase emulators |

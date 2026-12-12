@@ -180,6 +180,10 @@ export function parseRecipeText(text, opts = {}) {
       section = hasHeaders ? (looksLikeIngredient(l) ? 'ing' : 'head') : (looksLikeStep(l) ? 'steps' : 'ing');
     } else if (section === 'head' && (hasTitle || head.length) && looksLikeIngredient(l)) section = 'ing';
 
+    // Under an "Ingredients" heading with no "Directions" heading: a clear instruction
+    // (numbered, or a long sentence) starts the steps.
+    if (hasHeaders && section === 'ing' && looksLikeStep(l) && (/^(?:step\s*)?\d+\s*[.)]\s+\D/i.test(l) || (l.length > 45 && /[.!]/.test(l)))) section = 'steps';
+
     if (!hasHeaders) {
       // No headings: ingredients until the first instruction, then instructions.
       if (section === 'head' && head.length && looksLikeIngredient(l)) section = 'ing';

@@ -57,6 +57,14 @@ function friendlyError(e) {
   if (/operation-not-allowed/.test(c)) return 'This sign-in method is turned off. The owner needs to enable it in Firebase → Authentication → Sign-in method.';
   return (e && e.message) || 'Something went wrong.';
 }
+function pickFiles(accept, multiple = true) {
+  return new Promise((res) => {
+    const i = document.createElement('input');
+    i.type = 'file'; i.accept = accept; i.multiple = multiple;
+    i.onchange = () => res([...(i.files || [])]);
+    i.click();
+  });
+}
 function pickFile(accept, capture) {
   return new Promise((res) => {
     const i = document.createElement('input');
@@ -397,11 +405,17 @@ function renderAdd() {
   view.innerHTML = `
     <h1 class="page-title">Add a recipe</h1>
     <div class="add-grid">
-      <button class="add-tile" id="a-photo"><span aria-hidden="true">📸</span><b>Photo of a recipe</b><small>Recipe card, cookbook page, screenshot. The text is read for you.</small></button>
+      <button class="add-tile" id="a-photo"><span aria-hidden="true">📸</span><b>Photos of a recipe</b><small>Recipe card, cookbook page, screenshot. Add as many photos as the recipe needs (front and back, several pages).</small></button>
       <button class="add-tile" id="a-word"><span aria-hidden="true">📄</span><b>Word or recipe file</b><small>A Word cookbook (.docx), or a recipe file someone sent you</small></button>
       <button class="add-tile" id="a-paste"><span aria-hidden="true">📋</span><b>Paste text</b><small>From an email, website or note</small></button>
       <a class="add-tile" href="#/new"><span aria-hidden="true">✍️</span><b>Type it in</b><small>Start with a blank recipe</small></a>
     </div>
+    <section id="photos-panel" class="panel" hidden>
+      <div class="panel-head"><h2>Photos of this recipe</h2><span class="muted small" id="ph-count"></span></div>
+      <p class="muted small">Put them in order (front first). Each photo is read and kept with the recipe. Best results: good light, page flat, straight on, filling the frame.</p>
+      <ol id="ph-strip" class="ph-strip"></ol>
+      <p class="btn-row"><button class="btn" id="ph-camera">📷 Take another photo</button> <button class="btn" id="ph-more">🖼️ Add from photos</button></p>
+    </section>
     <section id="extract" class="panel" hidden>
       <h2>Check the text</h2>
       <p class="muted small" id="ex-help">Fix anything that was misread, then press <b>Make recipe</b>. Headings like “Ingredients” and “Directions” help it sort things out.</p>
@@ -411,21 +425,82 @@ function renderAdd() {
       <p><button class="btn primary" id="ex-go">Make recipe ›</button></p>
     </section>`;
   let original = null;
-  const show = (img) => { $('#extract').hidden = false; if (img) { $('#ex-img').src = img; $('#ex-img').hidden = false; } $('#extract').scrollIntoView({ behavior: 'smooth' }); };
-  const prog = (p, msg) => { const el = $('#ex-progress'); el.hidden = false; $('div', el).style.width = Math.round(p * 100) + '%'; $('span', el).textContent = msg + (p ? ` ${Math.round(p * 100)}%` : ''); };
-  $('#a-photo').onclick = async () => {
-    const file = await pickFile('image/*');
-    if (!file) return;
-    original = await guard(() => compressImage(file, 1600, 0.8));
-    show(original);
-    $('#ex-text').value = '';
-    const text = await guard(() => ocrImage(file, prog));
-    $('#ex-progress').hidden = true;
-    if (text != null) {
-      $('#ex-text').value = text.trim();
-      if (text.trim().length < 20) toast('Not much text was found. Handwriting is hard to read — you can type it in below.', 6000);
+  // ---- several photos for one recipe
+  const photos = []; // { id, file, preview, text, title, conf, rotation, status }
+  let edited = false, reading = false;
+  $('#ex-text').addEventListener('input', () => { edited = true; });
+  const combined = () => photos.filter((p) => p.status === 'done').map((p) => p.text).filter(Boolean).join('\n\n');
+  const refreshText = (added) => {
+    if (!edited) $('#ex-text').value = combined();
+    else if (added) $('#ex-text').value = ($('#ex-text').value.trim() + '\n\n' + added).trim();
+  };
+  const drawStrip = () => {
+    $('#photos-panel').hidden = !photos.length;
+    $('#ph-count').textContent = photos.length ? `${photos.length} photo${photos.length === 1 ? '' : 's'}` : '';
+    $('#ph-strip').innerHTML = photos.map((p, i) => `<li class="ph-item">
+      <div class="ph-thumb"><img src="${esc(p.preview || '')}" alt="Photo ${i + 1}"><span class="ph-n">${i + 1}</span></div>
+      <div class="ph-info">
+        <b>${p.status === 'reading' ? 'Reading…' : p.status === 'waiting' ? 'Waiting…' : p.status === 'error' ? 'Couldn\'t read this photo' : p.conf < 55 ? '⚠ Hard to read' : '✓ Read'}</b>
+        <span class="muted small">${p.status === 'done' ? (p.conf < 55 ? 'Check the text below, or retake it flatter and in better light.' : (p.title ? esc(p.title) : `${p.text.split('\n').filter(Boolean).length} lines`)) : ''}</span>
+        <span class="ph-btns">
+          <button type="button" data-ph-up="${p.id}" ${i === 0 ? 'disabled' : ''} aria-label="Move photo ${i + 1} earlier">↑</button>
+          <button type="button" data-ph-down="${p.id}" ${i === photos.length - 1 ? 'disabled' : ''} aria-label="Move photo ${i + 1} later">↓</button>
+          <button type="button" data-ph-rot="${p.id}" ${p.status === 'reading' ? 'disabled' : ''} aria-label="Turn photo ${i + 1} and read again">↻ Turn</button>
+          <button type="button" data-ph-del="${p.id}" aria-label="Remove photo ${i + 1}">✕</button>
+        </span>
+      </div></li>`).join('');
+    const find = (id) => photos.findIndex((p) => p.id === id);
+    $$('[data-ph-up]').forEach((b) => b.onclick = () => { const i = find(b.dataset.phUp); [photos[i - 1], photos[i]] = [photos[i], photos[i - 1]]; drawStrip(); refreshText(); });
+    $$('[data-ph-down]').forEach((b) => b.onclick = () => { const i = find(b.dataset.phDown); [photos[i + 1], photos[i]] = [photos[i], photos[i + 1]]; drawStrip(); refreshText(); });
+    $$('[data-ph-del]').forEach((b) => b.onclick = () => { photos.splice(find(b.dataset.phDel), 1); drawStrip(); refreshText(); if (!photos.length) $('#extract').hidden = true; });
+    $$('[data-ph-rot]').forEach((b) => b.onclick = () => {
+      const p = photos[find(b.dataset.phRot)];
+      p.forceRotation = ((p.rotation || 0) + 90) % 360; p.status = 'waiting'; p.text = '';
+      drawStrip(); refreshText(); readQueue();
+    });
+  };
+  const readQueue = async () => {
+    if (reading) return;
+    reading = true;
+    try {
+      for (;;) {
+        const p = photos.find((x) => x.status === 'waiting');
+        if (!p) break;
+        p.status = 'reading'; drawStrip();
+        const n = photos.indexOf(p) + 1;
+        try {
+          const r = await ocrImage(p.file, (pct, msg) => prog(pct, `Photo ${n} of ${photos.length}: ${msg}`), p.forceRotation != null ? { rotation: p.forceRotation } : {});
+          Object.assign(p, { text: r.text, title: r.title, conf: r.confidence, rotation: r.rotation, status: 'done' });
+          if (!photos.includes(p)) continue;
+          refreshText(r.text);
+        } catch (e) { console.error(e); p.status = 'error'; toast(friendlyError(e), 5000); }
+        drawStrip();
+      }
+    } finally {
+      reading = false;
+      $('#ex-progress').hidden = true;
+      const done = photos.filter((x) => x.status === 'done');
+      if (done.length && !combined().trim()) toast('No text was found. Handwriting is hard to read — you can type it in below.', 6000);
     }
   };
+  const addPhotos = async (files) => {
+    files = files.filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|heic|webp)$/i.test(f.name));
+    if (!files.length) return;
+    $('#extract').hidden = false; $('#ex-img').hidden = true;
+    for (const file of files) {
+      const p = { id: Math.random().toString(36).slice(2, 9), file, preview: '', text: '', status: 'waiting', conf: 0 };
+      photos.push(p);
+      compressImage(file, 1600, 0.8).then((d) => { p.preview = d; drawStrip(); }).catch(() => {});
+    }
+    drawStrip();
+    $('#photos-panel').scrollIntoView({ behavior: 'smooth' });
+    readQueue();
+  };
+  const show = (img) => { $('#extract').hidden = false; if (img) { $('#ex-img').src = img; $('#ex-img').hidden = false; } $('#extract').scrollIntoView({ behavior: 'smooth' }); };
+  const prog = (p, msg) => { const el = $('#ex-progress'); el.hidden = false; $('div', el).style.width = Math.round(p * 100) + '%'; $('span', el).textContent = msg + (p ? ` ${Math.round(p * 100)}%` : ''); };
+  $('#a-photo').onclick = async () => { original = null; addPhotos(await pickFiles('image/*', true)); };
+  $('#ph-more').onclick = async () => addPhotos(await pickFiles('image/*', true));
+  $('#ph-camera').onclick = async () => { const f = await pickFile('image/*', true); if (f) addPhotos([f]); };
   $('#a-word').onclick = async () => {
     const file = await pickFile('.docx,.doc,.txt,.md,.json,application/json,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain');
     if (!file) return;
@@ -449,8 +524,11 @@ function renderAdd() {
   };
   $('#a-paste').onclick = () => { original = null; show(); $('#ex-img').hidden = true; $('#ex-text').focus(); };
   $('#ex-go').onclick = () => {
-    const parsed = parseRecipeText($('#ex-text').value);
-    S.draft = { ...blankRecipe(), ...parsed, category: detectCourse(parsed), _original: original };
+    if (reading) return toast('Still reading the photos — one moment.');
+    const fromPhotos = photos.length > 0;
+    const parsed = parseRecipeText($('#ex-text').value, fromPhotos ? { paragraphs: true } : {});
+    const originals = photos.map((p) => p.preview).filter(Boolean);
+    S.draft = { ...blankRecipe(), ...parsed, category: detectCourse(parsed), _originals: originals.length ? originals : (original ? [original] : []) };
     delete S.draft.courseHint;
     if (!S.draft.title) S.draft.title = 'New recipe';
     go('#/new');
@@ -556,7 +634,7 @@ function renderEditor(id) {
   view.innerHTML = `
     <form id="ed" class="editor" novalidate>
       <div class="ed-top"><a href="${id ? '#/r/' + esc(id) : '#/add'}" class="link" id="cancel">Cancel</a><h1>${id ? 'Edit recipe' : 'New recipe'}</h1><button class="btn primary">Save</button></div>
-      ${r._original ? `<details class="panel" open><summary>Original photo (will be kept with the recipe)</summary><img class="ex-img" src="${esc(r._original)}" alt="Original recipe photo"></details>` : ''}
+      ${(r._originals || []).length ? `<details class="panel" open><summary>${r._originals.length === 1 ? 'Original photo' : `${r._originals.length} original photos`} (kept with the recipe)</summary><div class="ph-row">${r._originals.map((d, i) => `<img class="ex-img" src="${esc(d)}" alt="Original recipe photo ${i + 1}">`).join('')}</div></details>` : ''}
       <section class="panel">
         <label>Title<input name="title" required value="${esc(r.title)}" placeholder="Grandma's Apple Pie"></label>
         <label>Short description<textarea name="description" rows="2" placeholder="The one we make every Thanksgiving">${esc(r.description)}</textarea></label>
@@ -694,17 +772,19 @@ function renderEditor(id) {
     const clean = { ...r };
     clean.ingredients = r.ingredients.filter((g) => g.item || g.qty != null).map(({ raw, ...g }) => g);
     clean.steps = r.steps.filter(Boolean);
-    const { _original, _cover } = clean; delete clean._original; delete clean._cover;
+    const { _originals, _cover } = clean; delete clean._originals; delete clean._original; delete clean._cover;
     if (!clean.favorites) clean.favorites = {};
     const btns = $$('button', form); btns.forEach((b) => (b.disabled = true));
     const rid = await guard(() => S.store.saveRecipe(clean));
     btns.forEach((b) => (b.disabled = false));
     if (!rid) return;
     if (_cover) { const pid = await guard(() => S.store.addPhoto(rid, { data: _cover, kind: 'dish', caption: '' })); if (pid) await guard(() => S.store.patchRecipe(rid, { coverPhotoId: pid })); }
-    if (_original) {
-      const pid = await guard(() => S.store.addPhoto(rid, { data: _original, kind: 'original', caption: 'Original recipe' }));
-      if (pid && !clean.thumb) await guard(async () => S.store.patchRecipe(rid, { thumb: await compressImage(_original, 640, 0.7), coverPhotoId: pid }));
+    let firstOriginal = null;
+    for (const [i, data] of (_originals || []).entries()) {
+      const pid = await guard(() => S.store.addPhoto(rid, { data, kind: 'original', caption: _originals.length > 1 ? `Original recipe (photo ${i + 1})` : 'Original recipe' }));
+      if (pid && !firstOriginal) firstOriginal = { pid, data };
     }
+    if (firstOriginal && !clean.thumb) await guard(async () => S.store.patchRecipe(rid, { thumb: await compressImage(firstOriginal.data, 640, 0.7), coverPhotoId: firstOriginal.pid }));
     S.draft = null;
     toast('Saved');
     go('#/r/' + rid);
