@@ -90,33 +90,41 @@ function rotated(src, deg) {
 // Grayscale, then divide by a heavily blurred copy: removes shadows, glare and uneven light
 // (very common on phone photos of cards and books) while keeping the letters' edges.
 function evenOutLight(src) {
+  // Memory-light (phones reload the page if it uses too much): one full-size pixel buffer,
+  // background from a tiny blurred copy, dark boxes found on a small copy.
   const w = src.width, h = src.height;
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(src, 0, 0);
-  const img = ctx.getImageData(0, 0, w, h);
-  const px = img.data;
-  // background estimate: shrink a lot, blur, grow back
+  // solid dark boxes (title boxes), looked for on a small copy and scaled back up
+  {
+    const k = Math.min(1, 1000 / Math.max(w, h));
+    const dw = Math.max(1, Math.round(w * k)), dh = Math.max(1, Math.round(h * k));
+    const d = document.createElement('canvas'); d.width = dw; d.height = dh;
+    const dctx = d.getContext('2d', { willReadFrequently: true });
+    dctx.drawImage(src, 0, 0, dw, dh);
+    c.darkBoxes = findDarkBoxes(dctx.getImageData(0, 0, dw, dh).data, dw, dh)
+      .map((bx) => ({ x: Math.round(bx.x / k), y: Math.round(bx.y / k), w: Math.min(w, Math.round(bx.w / k)), h: Math.min(h, Math.round(bx.h / k)), count: bx.count }));
+  }
+  // background estimate: shrink a lot, blur, grow back (smooth upscale by the browser)
   const sw = Math.max(8, Math.round(w / 28)), sh = Math.max(8, Math.round(h / 28));
   const small = document.createElement('canvas'); small.width = sw; small.height = sh;
   const sctx = small.getContext('2d', { willReadFrequently: true });
   sctx.filter = 'blur(2px)';
   sctx.drawImage(src, 0, 0, sw, sh);
-  const big = document.createElement('canvas'); big.width = w; big.height = h;
-  const bctx = big.getContext('2d', { willReadFrequently: true });
-  bctx.imageSmoothingQuality = 'high';
-  bctx.drawImage(small, 0, 0, w, h);
-  const bg = bctx.getImageData(0, 0, w, h).data;
-  const n = w * h;
-  const raw = new Uint8ClampedArray(px);
-  for (let k = 0, i = 0; k < n; k++, i += 4) {
+  const img = ctx.getImageData(0, 0, w, h);
+  const px = img.data;
+  // reuse the output canvas to hold the grown-back background briefly (no extra full-size canvas)
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(small, 0, 0, w, h);
+  const bg = ctx.getImageData(0, 0, w, h).data;
+  for (let i = 0; i < px.length; i += 4) {
     const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
     const b = 0.299 * bg[i] + 0.587 * bg[i + 1] + 0.114 * bg[i + 2];
     let v = b > 8 ? (g / b) * 255 : g; // paper -> white, ink stays dark
     v = 255 * Math.pow(Math.min(1, Math.max(0, (v - 40) / 205)), 1.4); // gentle curve keeps thin strokes
     px[i] = px[i + 1] = px[i + 2] = v;
   }
-  c.darkBoxes = findDarkBoxes(raw, w, h);
   ctx.putImageData(img, 0, 0);
   return c;
 }

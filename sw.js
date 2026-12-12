@@ -1,6 +1,6 @@
 // Offline support: keep the app's own files cached so it opens without signal
 // (e.g. in the kitchen or the grocery store). Recipes themselves are cached by Firestore.
-const CACHE = 'family-recipes-v9';
+const CACHE = 'family-recipes-v10';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/store.js', 'js/units.js', 'js/parse.js', 'js/grocery.js', 'js/categories.js', 'js/importers.js', 'js/ocr-layout.js', 'js/config.js', 'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
@@ -14,7 +14,8 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request).then((res) => {
+    // no-cache: always check the server for a newer copy (GitHub Pages lets browsers keep files 10 min)
+    fetch(e.request, { cache: 'no-cache' }).then((res) => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
       return res;
     }).catch(() => caches.match(e.request).then((r) => r || caches.match('index.html')))

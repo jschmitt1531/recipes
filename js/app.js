@@ -6,6 +6,7 @@ import { addToList, combineQty, AISLE_ORDER, listToText } from './grocery.js';
 import { COURSES, PROTEINS, courseLabel, courseIcon, proteinLabel, proteinIcon, proteinOf, detectProtein, detectCourse } from './categories.js';
 import { compressImage, ocrImage, readWordDocument, readTextFile } from './importers.js';
 
+export const APP_VERSION = '2026-12-12 · reader 3';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const view = $('#view');
@@ -416,6 +417,7 @@ function renderAdd() {
       <ol id="ph-strip" class="ph-strip"></ol>
       <p class="btn-row"><button class="btn" id="ph-camera">📷 Take another photo</button> <button class="btn" id="ph-more">🖼️ Add from photos</button></p>
     </section>
+    <p class="muted small center">App version ${APP_VERSION}</p>
     <section id="extract" class="panel" hidden>
       <h2>Check the text</h2>
       <p class="muted small" id="ex-help">Fix anything that was misread, then press <b>Make recipe</b>. Headings like “Ingredients” and “Directions” help it sort things out.</p>
@@ -449,7 +451,7 @@ function renderAdd() {
       <div class="ph-thumb"><img src="${esc(p.preview || '')}" alt="Photo ${i + 1}"><span class="ph-n">${i + 1}</span></div>
       <div class="ph-info">
         <b>${p.status === 'reading' ? 'Reading…' : p.status === 'waiting' ? 'Waiting…' : p.status === 'error' ? 'Couldn\'t read this photo' : p.conf < 55 ? '⚠ Hard to read' : '✓ Read'}</b>
-        <span class="muted small">${p.status === 'done' ? (p.conf < 55 ? 'Check the text below, or retake it flatter and in better light.' : (p.title ? esc(p.title) : `${p.text.split('\n').filter(Boolean).length} lines`)) : ''}</span>
+        <span class="muted small">${p.status === 'error' ? esc(p.error || '') : p.status === 'done' ? (p.conf < 55 ? 'Check the text below, or retake it flatter and in better light.' : (p.title ? esc(p.title) : `${p.text.split('\n').filter(Boolean).length} lines`)) : ''}</span>
         <span class="ph-btns">
           <button type="button" data-ph-up="${p.id}" ${i === 0 ? 'disabled' : ''} aria-label="Move photo ${i + 1} earlier">↑</button>
           <button type="button" data-ph-down="${p.id}" ${i === photos.length - 1 ? 'disabled' : ''} aria-label="Move photo ${i + 1} later">↓</button>
@@ -481,7 +483,7 @@ function renderAdd() {
           Object.assign(p, { text: r.text, title: r.title, conf: r.confidence, rotation: r.rotation, status: 'done' });
           if (!photos.includes(p)) continue;
           refreshText(markSteps(r.text, photos.filter((x) => x.status === 'done' && x.text).indexOf(p)));
-        } catch (e) { console.error(e); p.status = 'error'; toast(friendlyError(e), 5000); }
+        } catch (e) { console.error(e); p.status = 'error'; p.error = friendlyError(e); toast(p.error, 6000); }
         drawStrip();
       }
     } finally {
@@ -1098,5 +1100,5 @@ async function boot() {
   handlePhase(phase);
 }
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
 boot();
