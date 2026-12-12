@@ -202,6 +202,7 @@ export function parseRecipeText(text, opts = {}) {
         Object.assign(prev, merged, { section: prev.section });
         continue;
       }
+      if (!looksLikeIngredient(l) && (l.match(/,/g) || []).length >= 3) { noteLines.push(l); continue; } // e.g. "Whole dried basil, sage, oregano, …"
       const ing = parseIngredientLine(l);
       ing.section = ingSection;
       r.ingredients.push(ing);

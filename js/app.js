@@ -1,7 +1,7 @@
 import { firebaseConfig } from './config.js';
 import { LocalStore, FirebaseStore, ROLES, ROLE_INFO, can } from './store.js';
 import { UNITS, massOf, formatGrams, formatQty, parseNumber, unitLabel } from './units.js';
-import { parseIngredientLine, parseRecipeText, splitCookbook } from './parse.js';
+import { parseIngredientLine, parseRecipeText, splitCookbook, looksLikeStep, looksLikeIngredient } from './parse.js';
 import { addToList, combineQty, AISLE_ORDER, listToText } from './grocery.js';
 import { COURSES, PROTEINS, courseLabel, courseIcon, proteinLabel, proteinIcon, proteinOf, detectProtein, detectCourse } from './categories.js';
 import { compressImage, ocrImage, readWordDocument, readTextFile } from './importers.js';
@@ -429,7 +429,15 @@ function renderAdd() {
   const photos = []; // { id, file, preview, text, title, conf, rotation, status }
   let edited = false, reading = false;
   $('#ex-text').addEventListener('input', () => { edited = true; });
-  const combined = () => photos.filter((p) => p.status === 'done').map((p) => p.text).filter(Boolean).join('\n\n');
+  // A later photo that is mostly instructions (the back of a card) gets a "Directions" heading,
+  // so its steps never end up in the ingredient list.
+  const markSteps = (t, i) => {
+    if (!i || /^\s*(directions?|instructions?|method|steps|preparation)\b/im.test(t)) return t;
+    const ls = t.split('\n').map((l) => l.trim()).filter(Boolean);
+    const steps = ls.filter((l) => looksLikeStep(l) || /^•/.test(l) || (l.length > 40 && !looksLikeIngredient(l))).length;
+    return ls.length && steps / ls.length > 0.4 ? 'Directions\n' + t : t;
+  };
+  const combined = () => photos.filter((p) => p.status === 'done' && p.text).map((p, i) => markSteps(p.text, i)).join('\n\n');
   const refreshText = (added) => {
     if (!edited) $('#ex-text').value = combined();
     else if (added) $('#ex-text').value = ($('#ex-text').value.trim() + '\n\n' + added).trim();
@@ -472,7 +480,7 @@ function renderAdd() {
           const r = await ocrImage(p.file, (pct, msg) => prog(pct, `Photo ${n} of ${photos.length}: ${msg}`), p.forceRotation != null ? { rotation: p.forceRotation } : {});
           Object.assign(p, { text: r.text, title: r.title, conf: r.confidence, rotation: r.rotation, status: 'done' });
           if (!photos.includes(p)) continue;
-          refreshText(r.text);
+          refreshText(markSteps(r.text, photos.filter((x) => x.status === 'done' && x.text).indexOf(p)));
         } catch (e) { console.error(e); p.status = 'error'; toast(friendlyError(e), 5000); }
         drawStrip();
       }

@@ -244,5 +244,26 @@ t('photo reader: misread fractions, units and boilerplate are repaired', () => {
   ok(!/facility/.test(text), 'boilerplate removed');
 });
 
+t('photo reader: columns found even when one column has pictures beside some lines', () => {
+  const lines = [];
+  for (let i = 0; i < 8; i++) {
+    const y = 100 + i * 40;
+    // left column: short lines next to a picture for the first rows, full width below it
+    lines.push(rowAt(y, 40, i < 4 ? `Left step ${i} short` : `Left step ${i} runs all the way across here`));
+    lines.push(rowAt(y, 1100, `Right step ${i} text in the right column`));
+  }
+  const ls = layoutText(lines, { width: 2000, height: 600 }).text.split('\n').filter(Boolean);
+  const lastLeft = Math.max(...ls.map((l, i) => (l.startsWith('Left') ? i : -1)));
+  const firstRight = ls.findIndex((l) => l.startsWith('Right'));
+  ok(lastLeft < firstRight, 'whole left column before right column: ' + JSON.stringify(ls));
+});
+t('photo reader: card labels and wine pairing dropped; oz misread fixed', () => {
+  eq(repairLine('10 02 Ground Beef'), '10 oz Ground Beef');
+  eq(repairLine('2 D 1 Watermelon Radish'), '1 Watermelon Radish');
+  eq(repairLine('1 Tbsp Italian Seasoning’'), '1 Tbsp Italian Seasoning');
+  const { text } = layoutText([rowAt(10, 10, 'PREMIUM', 40), rowAt(80, 10, 'Serve a bottle of Blue Apron wine'), rowAt(120, 10, '3 oz Baby Spinach')], { width: 800, height: 300 });
+  ok(!/PREMIUM|wine/.test(text) && /Baby Spinach/.test(text), text);
+});
+
 console.log(`\n${pass}/${pass + fail} tests passed`);
 process.exit(fail ? 1 : 0);

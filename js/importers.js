@@ -159,7 +159,7 @@ function findDarkBoxes(px, w, h) {
       }
     }
     const fill = count / ((x1 - x0 + 1) * (y1 - y0 + 1));
-    if (count >= tw * th * 0.012 && count <= tw * th * 0.5 && fill > 0.6) {
+    if (count >= tw * th * 0.012 && count <= tw * th * 0.8 && fill > 0.4) {
       boxes.push({ x: x0 * T, y: y0 * T, w: Math.min(w, (x1 + 1) * T) - x0 * T, h: Math.min(h, (y1 + 1) * T) - y0 * T, count });
     }
   }
@@ -198,17 +198,27 @@ export async function ocrImage(file, onProgress, opts = {}) {
     say(0, 'Checking which way up the photo is…');
     const quick = evenOutLight(photoCanvas(img, 1100));
     let best = { deg: 0, score: -1 };
-    if (opts.rotation != null) best = { deg: opts.rotation, score: 0 };
+    if (opts.rotation != null) best = { deg: opts.rotation, score: 0, textH: 0 };
     else for (const deg of [0, 90, 270, 180]) {
       const { data } = await worker.recognize(rotated(quick, deg), {}, { text: false, blocks: true });
-      const score = readability({ words: linesFromBlocks(data.blocks).flatMap((l) => l.words.map((w) => ({ text: w.text, confidence: w.conf }))) });
-      if (score > best.score) best = { deg, score };
+      const ws = linesFromBlocks(data.blocks).flatMap((l) => l.words);
+      const score = readability({ words: ws.map((w) => ({ text: w.text, confidence: w.conf })) });
+      // typical height of confidently read words at this small size, used to pick the enlargement
+      const hs = ws.filter((w) => w.conf >= 60 && /\p{L}{2,}/u.test(w.text)).map((w) => w.y1 - w.y0).sort((a, b) => a - b);
+      // the smaller text on the page (ingredient lists, small print) decides how much to enlarge
+      if (score > best.score) best = { deg, score, textH: hs.length >= 8 ? hs[Math.floor(hs.length * 0.2)] : 0, textH50: hs.length >= 8 ? hs[hs.length >> 1] : 0 };
       if (deg === 0 && score > 400) break; // clearly upright and readable
       if (deg === 270 && best.score > 150) break; // found a good sideways reading; skip upside-down
     }
     // 2) Full-quality read, straightened.
     say(0, 'Reading the recipe…');
-    const photo = rotated(photoCanvas(img, 3000, 1800), best.deg);
+    // enlarge so the text reaches a letter size the reader handles well (small print on meal-kit
+    // cards needs more, big cookbook print needs none); based on the text size seen above
+    // Small print (meal-kit cards photographed from a distance) is enlarged a lot; normal print
+    // is read near the photo's own size, which measured best on real family photos.
+    const ownLong = Math.max(img.width, img.height);
+    const longSide = best.textH && best.textH <= 8 ? 3000 : Math.max(1800, Math.min(2400, ownLong));
+    const photo = rotated(photoCanvas(img, longSide, longSide), best.deg);
     const prepared = evenOutLight(photo);
     progressCb = (p) => say(p, 'Reading the recipe…');
     const { data } = await worker.recognize(prepared, { rotateAuto: true }, { text: true, blocks: true });
@@ -221,7 +231,7 @@ export async function ocrImage(file, onProgress, opts = {}) {
       if (extra.some((l) => l.words.some((wd) => wd.conf >= 70 && /\p{L}{3,}/u.test(wd.text)))) lines = lines.filter((l) => !inside(l)).concat(extra);
     }
     const { text, title } = layoutText(lines, { width: prepared.width, height: prepared.height });
-    return { text, title, confidence: Math.round(data.confidence || 0), rotation: best.deg, lines, page: { width: prepared.width, height: prepared.height } };
+    return { text, title, confidence: Math.round(data.confidence || 0), rotation: best.deg, sizing: { textH20: best.textH, textH50: best.textH50, longSide }, lines, page: { width: prepared.width, height: prepared.height } };
   } finally {
     progressCb = null;
     releaseWorkerSoon();

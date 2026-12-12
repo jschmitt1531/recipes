@@ -41,6 +41,7 @@ function lineIsJunk(text, conf) {
   if (/^[\d\s.,/|:;()+-]+$/.test(t)) return true; // stray numbers / marks only
   if (!/\s/.test(t) && L <= 3 && !/^(ice|oil|egg|ham|jam|gin|rum|tea|nut|soy|fig|yam|rye|oat)s?$/i.test(t)) return true;
   if (QTY_START.test(t) && !/\p{L}{2,}/u.test(t)) return true; // "7 a"
+  { const ws = t.split(/\s+/); if (ws.length <= 2 && ws.every((w) => letters(w) <= 3) && !/\d/.test(t) && !/^(ice|oil|egg|ham|jam|gin|rum|tea|nut|salt|soy)$/i.test(t)) return true; } // "y aii"
   if (/^[A-Z]{2,4}$/.test(t) && !/^(OIL|ICE|EGG|EGGS|SALT)$/.test(t)) return true; // "WEN", "NOS"
   if (real === 0 && !(QTY_START.test(t) && L >= 1)) return true;
   if (L / t.replace(/\s/g, '').length < 0.45 && !/\d/.test(t)) return true;
@@ -66,6 +67,9 @@ function toSegments(lines) {
       const between = all.some((w) => !ws.includes(w) && w.x0 >= ws[i - 1].x1 - 2 && w.x1 <= ws[i].x0 + 2 && w.x1 - w.x0 > 4);
       if (between) brokenBefore.add(ws[i]);
     }
+    // a doubtful short word in front of a confident capitalised word is usually an icon misread ("was Small Baguette")
+    while (ws.length > 1 && ws[0].conf < 40 && /^\p{Ll}{1,3}$/u.test(ws[0].text) && /^\p{Lu}/u.test(ws[1].text) && ws[1].conf >= 50) ws.shift();
+    const lineConf = Math.max(...ws.map((w) => w.conf));
     const h = median(ws.map((w) => w.y1 - w.y0));
     const charW = median(ws.map((w) => (w.x1 - w.x0) / Math.max(1, w.text.length))) || h * 0.5;
     const gapLimit = Math.max(charW * 3.2, h * 1.4);
@@ -73,7 +77,8 @@ function toSegments(lines) {
     const flush = () => {
       const text = cur.map((w) => w.text).join(' ').replace(/\s+/g, ' ').trim();
       const conf = cur.reduce((s, w) => s + w.conf, 0) / cur.length;
-      if (!lineIsJunk(text, conf)) {
+      // doubtful words in the same row as confidently read text get the benefit of the doubt
+      if (!lineIsJunk(text, Math.max(conf, lineConf >= 75 && cur.some((w) => realWord(w.text)) ? 55 : 0))) {
         segs.push({ text, conf, x0: Math.min(...cur.map((w) => w.x0)), x1: Math.max(...cur.map((w) => w.x1)),
           y0: Math.min(...cur.map((w) => w.y0)), y1: Math.max(...cur.map((w) => w.y1)), h, charW });
       }
@@ -91,7 +96,8 @@ function toSegments(lines) {
 function findGutters(segs, width) {
   const N = 200, bucket = width / N;
   const cov = new Array(N).fill(0);
-  for (const s of segs) {
+  // lines that legitimately run across both columns (titles, intros) would hide the gap
+  for (const s of segs.filter((t) => t.x1 - t.x0 < width * 0.42)) {
     const a = Math.max(0, Math.floor(s.x0 / bucket)), b = Math.min(N - 1, Math.floor(s.x1 / bucket));
     for (let i = a; i <= b; i++) cov[i] += 1;
   }
@@ -99,12 +105,23 @@ function findGutters(segs, width) {
   let i = Math.floor(N * 0.12);
   while (i < N * 0.88) {
     const peakL = Math.max(...cov.slice(0, i));
-    if (cov[i] <= Math.max(1, peakL * 0.18)) {
+    if (cov[i] <= Math.max(1, peakL * 0.3)) {
       let j = i;
-      while (j < N && cov[j] <= Math.max(1, peakL * 0.18)) j++;
+      while (j < N && cov[j] <= Math.max(1, peakL * 0.3)) j++;
       const peakR = Math.max(0, ...cov.slice(j));
       const width_ = j - i;
-      if (width_ >= 2 && peakR >= 3 && peakL >= 3 && j < N * 0.95) gutters.push(((i + j) / 2) * bucket);
+      if (width_ >= 2 && peakR >= 3 && peakL >= 3 && j < N * 0.95) {
+        // put the dividing line at the emptiest point of the low stretch, not its middle
+        // (a column with pictures beside it tapers off gradually)
+        const lo = Math.min(...cov.slice(i, j));
+        const at = []; for (let k = i; k < j; k++) if (cov[k] === lo) at.push(k);
+        // the longest run of emptiest buckets
+        let bestA = at[0], bestB = at[0], a0 = at[0];
+        for (let k = 1; k <= at.length; k++) {
+          if (k === at.length || at[k] !== at[k - 1] + 1) { if (at[k - 1] - a0 > bestB - bestA) { bestA = a0; bestB = at[k - 1]; } a0 = at[k]; }
+        }
+        gutters.push(((bestA + bestB + 1) / 2) * bucket);
+      }
       i = j + 1;
     } else i++;
   }
@@ -191,9 +208,11 @@ const BOILERPLATE = [
   /nutrition (information|facts)/i, /produced in a facility/i, /food safety/i, /share your photos/i,
   /cook along/i, /app store|google play/i, /blueapron\.com\/wine|serve with .*wine|has this symbol/i,
   /if you chose a customized option/i, /customized ingredients|swapped for/i, /contains: see ingredient/i,
-  /ingredients may be replaced/i, /alexa, find/i, /^get ingredients$/i, /powered by chicory/i,
+  /ingredients may be replaced/i, /instant-read thermometer should|^\*?an instant-read/i, /alexa, find/i, /^get ingredients$/i, /powered by chicory/i,
   /^\d{1,2}:\d{2}\b.*\d{1,3}%$/, // phone status bar "6:28 … 22%"
   /^(blue apron|hellofresh|home chef|green chef|factor)$/i,
+  /^(premium|new|quick|easy|vegetarian|fan favorite|wellness|calorie-smart|carb-conscious|family|chef's choice)$/i,
+  /serve a bottle of|wine pairing|rich & decadent|^wine$/i, /your photos with|#blue/i, /^ingredient in focus$|^technique to highlight$/i,
   /blue apron app|^cook\s?along|^on the app$|manage and track|^serve with blue apron|current tab in the|instructions tailored|quantities may vary|doesn't just help you|^recipes with step-by-step|preferences\. download/i,
   /deliveries|hub for|cooking inspiration|thousands of recipes|how-to videos|tailored to your|meal's preferences|download it from/i,
 ];
@@ -208,17 +227,21 @@ export function repairLine(line) {
   const frac = { Y2: '½', Ya: '½', V2: '½', '%2': '½', y2: '½', Vz: '½', Yz: '½', Y4: '¼', Yu: '¼', V4: '¼', 'Y%': '¼', y4: '¼', Ys: '¼', '%4': '¾', '¥4': '¾' };
   s = s.replace(/(^|[\s•(])(Y2|Ya|V2|%2|y2|Vz|Yz|Y4|Yu|V4|Y%|y4|Ys|%4|¥4)(?=\s*(?:[a-zA-Z]|$))/g, (m, pre, f) => pre + frac[f] + ' ');
   s = s.replace(/(^|[\s•])Y(?=\s+(?:cups?|tsp|tbsp|teaspoons?|tablespoons?|lb|oz)\b)/g, '$1¼');
+  s = s.replace(/^(\d+(?:[.,]\d+)?)\s+(?:0[2z]|o2|0Z)\b/, '$1 oz'); // "10 02 Ground Beef"
   // stray marks from ingredient icons in front of an amount: "J 1 Lemon", "WEN diy a ¾ lb Gnocchi"
   const q = s.search(/(?:^|\s)(?:\d|[½¼¾⅓⅔⅛]|Y[2a4u]|V[24]|v[24])/);
   if (q > 0) {
     const pre = s.slice(0, q).trim().split(/\s+/);
     if (pre.every((t) => t.length <= 4 && !/^(add|use|mix|cut|cook|heat|bake|stir|the|for|and|with|into|then|to|of|in|about)$/i.test(t))) s = s.slice(q).trim();
   }
+  s = s.replace(/^(?:\S{1,3}\s+){1,3}(?=\d+\s+\p{Lu}\p{Ll}{2,})/u, (m) => (/^\d+\s+(?:oz|lb|g|cups?|tsp|tbsp)\s+$/i.test(m) ? m : ''));
   s = s.replace(/^(\d)(?=\p{Lu}\p{Ll})/u, '$1 ');
+  s = s.replace(/(\p{L})['’¹²³*]+$/u, '$1'); // footnote marks: "Italian Seasoning'"
   s = s.replace(/^(?:v4|V4)\s+/, '¼ ').replace(/^(?:v2|V2)\s+/, '½ ');
   // units glued to numbers or misread: "%1b" "1b" "Ib" -> lb, "10z" -> "1 oz"
   s = s.replace(/(\d|[½¼¾⅓⅔%])\s*[1Il]b\b\.?/g, '$1 lb');
   s = s.replace(/\b([1-9])0z\b/g, '$1 oz');
+  s = s.replace(/(\d)-0z\b/g, '$1-oz');
   s = s.replace(/^(?:34|3\/4)\s+(?=(?:lb|cups?|tsp|tbsp|oz)\b)/, '¾ ');
   s = s.replace(/(\d)\s*(?:Tbsps?|tbsps?)\b/g, '$1 Tbsp');
   s = s.replace(/(^|\s)[lI|](?=\s+(?:cups?|tbsp|tsp|tablespoons?|teaspoons?|lb|oz|egg|cloves?|cans?|large|medium|small|stick)\b)/gi, '$11');
@@ -240,10 +263,10 @@ export function layoutText(lines, page) {
 
   // Title: the biggest text in the top part that is clearly larger than body text and reads
   // like a name (short, no sentence punctuation, not a web address, header or brand).
-  const looksLikeName = (s) => {
+  const looksLikeName = (s, seed = false) => {
     const t = s.text.replace(/[.,:;]+$/, '');
     const ws = t.split(' ');
-    return ws.length <= 10 && ws.filter(realWord).length >= 1 && letters(t) >= 6 && !/[.,;:()|@/]|\.com\b/.test(t)
+    return (!seed || /^[\p{Lu}\d]/u.test(t)) && ws.length <= 10 && ws.filter(realWord).length >= 1 && letters(t) >= 6 && !/[.,;:()|@/]|\.com\b/.test(t)
       && !isBoilerplate(s.text) && !/^(ingredients|directions|instructions|method|steps|difficulty|serves|makes|prep|cook)\b/i.test(s.text)
       && !/^(add|mix|stir|put|place|bake|heat|pour|cut|chop|slice|peel|dice|whisk|beat|combine|bring|boil|simmer|fry|brown|roast|grill|preheat|serve|let|remove|cover|season|fold|melt|fill|top|drain|transfer|wash|halve|quarter|meanwhile|once|then|in a|in the)\b/i.test(s.text);
   };
@@ -251,7 +274,10 @@ export function layoutText(lines, page) {
   const score = (s) => s.h * (s.text === s.text.toUpperCase() && s.text.split(' ').length <= 3 ? 0.7 : 1);
   let titleSegs = [];
   if (big.length) {
-    const first = big.reduce((a, b) => (score(b) > score(a) ? b : a));
+    const seeds = big.filter((s) => looksLikeName(s, true));
+    const first = seeds.length ? seeds.reduce((a, b) => (score(b) > score(a) ? b : a)) : null;
+    if (!first) titleSegs = [];
+    else {
     titleSegs = [first];
     // grow to neighbouring title-size pieces: same row (split by a gap) or the next/previous line
     let grew = true;
@@ -264,6 +290,7 @@ export function layoutText(lines, page) {
       }
     }
     titleSegs.sort((a, b) => (Math.abs(a.y0 - b.y0) < a.h * 0.5 ? a.x0 - b.x0 : a.y0 - b.y0));
+    }
     // A big ALL-CAPS line is usually a book or section header ("GOURMET II SOUPS"); the recipe
     // name is then the short Title Case line just below it, often printed at body size.
     const capsHeader = titleSegs.every((t) => t.text === t.text.toUpperCase());
@@ -282,10 +309,11 @@ export function layoutText(lines, page) {
   const title = titleSegs.map((s) => s.text).join(' ').split(/\s+/).filter((w) => {
     const k = w.toLowerCase().replace(/[^\p{L}]/gu, '');
     if (k.length >= 4 && seenW.has(k)) return false;
+    if (seenW.size && /^[^\p{L}&]{1,2}$/u.test(w)) return false;
     seenW.add(k); return true;
   }).join(' ').replace(/[.,:;|]+$/, '').trim();
   // Small print at the bottom of meal-kit cards: drop everything from the first footer line down.
-  const FOOTER = /nutrition information|produced in a facility|crustacean|food safety|handling information|ingredient packaging|share your photos|blog\.blu|contains: see/i;
+  const FOOTER = /nutrition information|full nutrition|view full|see full recipe|in the current tab|instant-read thermometer|produced in a facility|crustacean|food safety|handling information|ingredient packaging|share your photos|blog\.blu|contains: see/i;
   const footerY = Math.min(Infinity, ...segs.filter((s) => s.y0 > page.height * 0.7 && FOOTER.test(s.text)).map((s) => s.y0));
   const rest = segs.filter((s) => !titleSegs.includes(s) && s.y0 < footerY - s.h * 0.5);
   const gutters = findGutters(rest, page.width);
@@ -311,3 +339,6 @@ export function linesFromBlocks(blocks) {
   }
   return lines;
 }
+
+// for tests
+export const _internals = { toSegments, findGutters };
