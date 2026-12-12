@@ -21,14 +21,20 @@ function loadScript(src) {
 function readAsDataURL(file) {
   return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(file); });
 }
+// Open a photo without first turning it into a huge text string (12 MP phone photos would use a
+// lot of memory, and iOS reloads pages that use too much).
+async function loadPhoto(file) {
+  if (typeof file === 'string') return loadImage(file);
+  const url = URL.createObjectURL(file);
+  try { return await loadImage(url); } finally { setTimeout(() => URL.revokeObjectURL(url), 0); }
+}
 function loadImage(src) {
   return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('That image could not be opened. Try a JPG or PNG.')); i.src = src; });
 }
 
 // Resize + JPEG-compress so photos sync quickly and fit the free database plan.
 export async function compressImage(fileOrDataUrl, maxSide = 1400, quality = 0.78) {
-  const src = typeof fileOrDataUrl === 'string' ? fileOrDataUrl : await readAsDataURL(fileOrDataUrl);
-  const img = await loadImage(src);
+  const img = await loadPhoto(fileOrDataUrl);
   let { width: w, height: h } = img;
   const k = Math.min(1, maxSide / Math.max(w, h));
   w = Math.round(w * k); h = Math.round(h * k);
@@ -199,7 +205,7 @@ function readability(data) {
 export async function ocrImage(file, onProgress, opts = {}) {
   const say = (p, msg) => onProgress && onProgress(p, msg);
   say(0, 'Loading the text reader…');
-  const img = await loadImage(await readAsDataURL(file));
+  const img = await loadPhoto(file);
   const worker = await getWorker();
   try {
     // 1) Which way is up? Quick low-resolution reads at each angle; upright photos stop early.

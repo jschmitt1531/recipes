@@ -6,7 +6,7 @@ import { addToList, combineQty, AISLE_ORDER, listToText } from './grocery.js';
 import { COURSES, PROTEINS, courseLabel, courseIcon, proteinLabel, proteinIcon, proteinOf, detectProtein, detectCourse } from './categories.js';
 import { compressImage, ocrImage, readWordDocument, readTextFile } from './importers.js';
 
-export const APP_VERSION = '2026-12-12 · reader 3';
+export const APP_VERSION = '2026-12-12 · reader 4';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const view = $('#view');
@@ -58,22 +58,25 @@ function friendlyError(e) {
   if (/operation-not-allowed/.test(c)) return 'This sign-in method is turned off. The owner needs to enable it in Firebase → Authentication → Sign-in method.';
   return (e && e.message) || 'Something went wrong.';
 }
-function pickFiles(accept, multiple = true) {
+// The file input is attached to the page while the picker/camera is open: iOS can discard a
+// detached input while the camera is up, and then "Use Photo" silently does nothing.
+function openPicker({ accept, multiple = false, capture = false }) {
   return new Promise((res) => {
     const i = document.createElement('input');
     i.type = 'file'; i.accept = accept; i.multiple = multiple;
-    i.onchange = () => res([...(i.files || [])]);
+    if (capture) i.setAttribute('capture', 'environment');
+    i.style.cssText = 'position:fixed;left:-1000px;top:0;width:1px;height:1px;opacity:0;';
+    document.body.appendChild(i);
+    let done = false;
+    const finish = (files) => { if (done) return; done = true; res(files); setTimeout(() => i.remove(), 1000); };
+    i.addEventListener('change', () => finish([...(i.files || [])]));
+    i.addEventListener('input', () => { if (i.files && i.files.length) finish([...i.files]); });
+    i.addEventListener('cancel', () => finish([]));
     i.click();
   });
 }
-function pickFile(accept, capture) {
-  return new Promise((res) => {
-    const i = document.createElement('input');
-    i.type = 'file'; i.accept = accept; if (capture) i.capture = 'environment';
-    i.onchange = () => res(i.files[0] || null);
-    i.click();
-  });
-}
+const pickFiles = (accept, multiple = true) => openPicker({ accept, multiple });
+const pickFile = async (accept, capture) => (await openPicker({ accept, capture: !!capture }))[0] || null;
 const qtyText = (q, qMax, unit, scale = 1) => {
   if (q == null || q === '') return '';
   let s = formatQty(q * scale, unit);
@@ -497,12 +500,14 @@ function renderAdd() {
     files = files.filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|heic|webp)$/i.test(f.name));
     if (!files.length) return;
     $('#extract').hidden = false; $('#ex-img').hidden = true;
+    const added = [];
     for (const file of files) {
       const p = { id: Math.random().toString(36).slice(2, 9), file, preview: '', text: '', status: 'waiting', conf: 0 };
-      photos.push(p);
-      compressImage(file, 1600, 0.8).then((d) => { p.preview = d; drawStrip(); }).catch(() => {});
+      photos.push(p); added.push(p);
     }
     drawStrip();
+    // previews one at a time (several full-size phone photos at once can exhaust a phone's memory)
+    (async () => { for (const p of added) { try { p.preview = await compressImage(p.file, 1600, 0.8); } catch { /* keep going */ } drawStrip(); } })();
     $('#photos-panel').scrollIntoView({ behavior: 'smooth' });
     readQueue();
   };
