@@ -6,7 +6,7 @@ import { addToList, combineQty, AISLE_ORDER, listToText } from './grocery.js';
 import { COURSES, PROTEINS, courseLabel, courseIcon, proteinLabel, proteinIcon, proteinOf, detectProtein, detectCourse } from './categories.js';
 import { compressImage, ocrImage, readWordDocument, readTextFile } from './importers.js';
 
-export const APP_VERSION = '2026-12-13 · reader 6';
+export const APP_VERSION = '2026-12-13 · photo recipes';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const view = $('#view');
@@ -246,7 +246,13 @@ function renderRecipe(id) {
         </dl>
       </header>
 
-      <section class="panel">
+      <section class="panel" id="card-panel" hidden>
+        <div class="panel-head"><h2>Recipe card</h2><span class="muted small">Tap a photo to zoom</span></div>
+        <div id="card-photos" class="card-photos"></div>
+        ${r.photoOnly && !ings.length && !(r.steps || []).length && canEdit ? `<p class="muted small">Want the ingredients on the grocery list or in cook mode? Tap <a href="#/edit/${esc(r.id)}">Edit</a> and type them in.</p>` : ''}
+      </section>
+
+      <section class="panel" ${r.photoOnly && !ings.length && !(r.steps || []).length ? 'hidden' : ''}>
         <div class="panel-head"><h2>Ingredients</h2>
           <div class="seg" role="group" aria-label="Units"><button class="${S.gramsOnly ? '' : 'on'}" data-units="orig">Cups &amp; spoons</button><button class="${S.gramsOnly ? 'on' : ''}" data-units="g">Grams</button></div>
         </div>
@@ -255,7 +261,7 @@ function renderRecipe(id) {
         ${ings.length ? '<button class="btn primary" id="togrocery">🛒 Add checked items to grocery list</button>' : ''}
       </section>
 
-      <section class="panel">
+      <section class="panel" ${r.photoOnly && !ings.length && !(r.steps || []).length ? 'hidden' : ''}>
         <div class="panel-head"><h2>Steps</h2>${(r.steps || []).length ? '<button class="btn primary" id="cook">▶ Cook mode</button>' : ''}</div>
         <ol class="steps">${(r.steps || []).map((s, i) => `<li><button class="step" data-step="${i}" aria-pressed="false"><span class="n">${i + 1}</span><span>${esc(s)}</span></button></li>`).join('') || '<li class="muted">No steps yet.</li>'}</ol>
       </section>
@@ -320,6 +326,14 @@ function renderRecipe(id) {
   };
 
   S.unsub.push(S.store.subscribePhotos(r.id, (ps) => {
+    // original recipe photos shown big near the top
+    const originals = ps.filter((p) => p.kind === 'original');
+    const cp = $('#card-panel');
+    if (cp) {
+      cp.hidden = !originals.length;
+      $('#card-photos').innerHTML = originals.map((p) => `<button class="card-photo" data-cardph="${esc(p.id)}" aria-label="Zoom ${esc(p.caption || 'recipe photo')}"><img src="${esc(p.data)}" alt="${esc(p.caption || 'Recipe card')}"></button>`).join('');
+      $$('[data-cardph]').forEach((b) => b.onclick = () => lightbox(ps.find((p) => p.id === b.dataset.cardph)));
+    }
     const el = $('#photos'); if (!el) return;
     el.innerHTML = ps.length ? ps.map((p) => `<figure><button class="ph" data-ph="${esc(p.id)}" aria-label="Open photo"><img src="${esc(p.data)}" alt="${esc(p.caption || (p.kind === 'original' ? 'Original recipe' : 'Photo of ' + r.title))}" loading="lazy"></button>
       <figcaption>${p.kind === 'original' ? '<span class="tag">Original</span> ' : ''}${esc(p.caption)} <span class="muted">— ${esc(p.by && p.by.name)}, ${esc(when(p.at))}</span>
@@ -378,7 +392,8 @@ async function shareRecipe(r, scale) {
 
 function lightbox(p) {
   const d = $('#modal');
-  d.innerHTML = `<form method="dialog" class="lightbox"><img src="${esc(p.data)}" alt="${esc(p.caption || 'Photo')}"><p>${esc(p.caption)} <span class="muted">— ${esc(p.by && p.by.name)}</span></p><button class="btn">Close</button></form>`;
+  d.innerHTML = `<form method="dialog" class="lightbox"><div class="lb-bar"><span class="muted small">${esc(p.caption || '')}</span><button type="button" class="btn" id="lb-zoom">🔍 Zoom</button><button class="btn">Close</button></div><div class="lb-img"><img src="${esc(p.data)}" alt="${esc(p.caption || 'Photo')}"></div></form>`;
+  $('#lb-zoom', d).onclick = () => { const z = d.querySelector('.lightbox').classList.toggle('zoomed'); $('#lb-zoom', d).textContent = z ? '↩ Fit' : '🔍 Zoom'; };
   d.showModal();
 }
 
@@ -419,6 +434,11 @@ function renderAdd() {
       <p class="muted small">Put them in order (front first). Each photo is read and kept with the recipe. Best results: good light, page flat, straight on, filling the frame.</p>
       <ol id="ph-strip" class="ph-strip"></ol>
       <p class="btn-row"><button class="btn" id="ph-camera">📷 Take another photo</button> <button class="btn" id="ph-more">🖼️ Add from photos</button></p>
+      <div class="ph-save">
+        <label>Recipe name<input id="ph-title" placeholder="e.g. Calabrian Beef Pasta" autocomplete="off"></label>
+        <button class="btn primary big wide" id="ph-save">💾 Save photos as recipe</button>
+        <p class="muted small">Saves the photos as the recipe right away — you read it from the photos. You can type in the ingredients later with <b>Edit</b> (needed for the grocery list).</p>
+      </div>
     </section>
     <p class="muted small center">App version ${APP_VERSION}</p>
     <section id="extract" class="panel" hidden>
@@ -484,6 +504,8 @@ function renderAdd() {
         try {
           const r = await ocrImage(p.file, (pct, msg) => prog(pct, `Photo ${n} of ${photos.length}: ${msg}`), p.forceRotation != null ? { rotation: p.forceRotation } : {});
           Object.assign(p, { text: r.text, title: r.title, conf: r.confidence, rotation: r.rotation, status: 'done' });
+          const ti = $('#ph-title');
+          if (ti && !ti.value.trim() && !ti.dataset.typed && r.title) ti.value = r.title;
           if (!photos.includes(p)) continue;
           refreshText(markSteps(r.text, photos.filter((x) => x.status === 'done' && x.text).indexOf(p)));
         } catch (e) { console.error(e); p.status = 'error'; p.error = friendlyError(e); toast(p.error, 6000); }
@@ -514,6 +536,30 @@ function renderAdd() {
   const show = (img) => { $('#extract').hidden = false; if (img) { $('#ex-img').src = img; $('#ex-img').hidden = false; } $('#extract').scrollIntoView({ behavior: 'smooth' }); };
   const prog = (p, msg) => { const el = $('#ex-progress'); el.hidden = false; $('div', el).style.width = Math.round(p * 100) + '%'; $('span', el).textContent = msg + (p ? ` ${Math.round(p * 100)}%` : ''); };
   $('#a-photo').onclick = async () => { original = null; addPhotos(await pickFiles('image/*', true)); };
+  $('#ph-title').addEventListener('input', (e) => { e.target.dataset.typed = '1'; });
+  $('#ph-save').onclick = async () => {
+    if (!photos.length) return;
+    const btn = $('#ph-save');
+    btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      // make sure every photo has its saved copy ready
+      for (const p of photos) if (!p.preview) { try { p.preview = await compressImage(p.file, 1600, 0.8); } catch { /* skip */ } }
+      const shots = photos.map((p) => p.preview).filter(Boolean);
+      if (!shots.length) { toast('Those photos could not be opened. Try taking them again.', 5000); return; }
+      const title = $('#ph-title').value.trim() || `Recipe from photos (${new Date().toLocaleDateString()})`;
+      const rec = { ...blankRecipe(), title, servings: null, category: detectCourse({ title }), photoOnly: true, favorites: {} };
+      const rid = await guard(() => S.store.saveRecipe(rec));
+      if (!rid) return;
+      let first = null;
+      for (const [i, data] of shots.entries()) {
+        const pid = await guard(() => S.store.addPhoto(rid, { data, kind: 'original', caption: shots.length > 1 ? `Recipe card (photo ${i + 1})` : 'Recipe card' }));
+        if (pid && !first) first = { pid, data };
+      }
+      if (first) await guard(async () => S.store.patchRecipe(rid, { thumb: await compressImage(first.data, 640, 0.7), coverPhotoId: first.pid }));
+      toast('Saved');
+      go('#/r/' + rid);
+    } finally { btn.disabled = false; btn.textContent = '💾 Save photos as recipe'; }
+  };
   $('#ph-more').onclick = async () => addPhotos(await pickFiles('image/*', true));
   $('#ph-camera').onclick = async () => { const f = await pickFile('image/*', true); if (f) addPhotos([f]); };
   $('#a-word').onclick = async () => {

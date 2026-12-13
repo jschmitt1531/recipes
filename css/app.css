@@ -217,6 +217,19 @@ dialog::backdrop { background: rgba(28, 19, 14, .6); }
 .progress div { position: absolute; inset: 0 auto 0 0; background: var(--mustard); width: 0; transition: width .2s; }
 .progress span { position: relative; display: block; text-align: center; font-size: .82rem; font-weight: 700; line-height: 26px; }
 
+/* photo recipes */
+.ph-save { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
+.card-photos { display: grid; gap: 10px; }
+.card-photo { padding: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface-2); cursor: zoom-in; display: block; width: 100%; }
+.card-photo img { width: 100%; display: block; }
+dialog:has(.lightbox) { max-height: 94dvh; }
+.lightbox { padding: 10px; }
+.lb-bar { display: flex; align-items: center; gap: 8px; justify-content: flex-end; margin-bottom: 8px; }
+.lb-bar .small { margin-right: auto; }
+.lb-img { overflow: auto; max-height: calc(94dvh - 80px); -webkit-overflow-scrolling: touch; }
+.lb-img img { display: block; max-width: 100%; max-height: calc(94dvh - 90px); margin: 0 auto; border-radius: 8px; }
+.lightbox.zoomed .lb-img img { max-width: none; max-height: none; width: 220%; }
+
 /* several photos for one recipe */
 .ph-strip { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 10px; }
 .ph-item { display: flex; gap: 12px; align-items: center; border: 1px solid var(--border); border-radius: 12px; padding: 8px; background: var(--surface-2); }
