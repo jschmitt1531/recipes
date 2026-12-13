@@ -6,7 +6,7 @@ import { addToList, combineQty, AISLE_ORDER, listToText } from './grocery.js';
 import { COURSES, PROTEINS, courseLabel, courseIcon, proteinLabel, proteinIcon, proteinOf, detectProtein, detectCourse } from './categories.js';
 import { compressImage, ocrImage, readWordDocument, readTextFile } from './importers.js';
 
-export const APP_VERSION = '2026-12-13 · photo recipes';
+export const APP_VERSION = '2026-12-13 · Claude reader';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const view = $('#view');
@@ -1086,7 +1086,7 @@ async function start() {
   let first = true;
   S.store.subscribeRecipes((rs) => {
     S.recipes = rs;
-    if (first) { first = false; route(); if (pendingImport.get()) runStarterImport(); return; }
+    if (first) { first = false; route(); if (pendingImport.get()) runStarterImport(); else openIncomingRecipe(); return; }
     // live update: refresh the current screen unless the person is typing in the editor
     const h = location.hash;
     if (h.startsWith('#/r/')) {
@@ -1129,6 +1129,41 @@ async function runStarterImport() {
     go('#/');
   }
 }
+// A recipe sent from the Recipe Reader page: decode it and open the editor with it filled in.
+function decodeIncoming(code) {
+  const b64 = code.replace(/-/g, '+').replace(/_/g, '/');
+  const bytes = Uint8Array.from(atob(b64 + '==='.slice((b64.length + 3) % 4)), (c) => c.charCodeAt(0));
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+function openIncomingRecipe() {
+  let code = S.incoming || '';
+  try { code = code || sessionStorage.getItem('family-recipes-incoming') || ''; sessionStorage.removeItem('family-recipes-incoming'); } catch { /* private mode */ }
+  S.incoming = '';
+  if (!code) return;
+  if (!can(S.me, 'addRecipe')) { toast('Your access level can\'t add recipes. Ask the family owner.', 6000); return; }
+  let d;
+  try { d = decodeIncoming(code); } catch { toast('That recipe link didn\'t come through completely. Send it again.', 6000); return; }
+  const str = (v, n = 2000) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, n);
+  const lines = (v) => (Array.isArray(v) ? v : str(v, 20000).split('\n')).map((x) => str(x, 400).trim()).filter(Boolean).slice(0, 80);
+  const course = COURSES.find(([v, l]) => [v, l].map((x) => x.toLowerCase()).includes(str(d.course).toLowerCase()));
+  const draft = {
+    ...blankRecipe(),
+    title: str(d.title, 200) || 'New recipe',
+    from: str(d.from, 80),
+    description: str(d.description, 600),
+    servings: parseNumber(str(d.servings, 10)) || null,
+    prepTime: str(d.prepTime, 40),
+    cookTime: str(d.cookTime || d.totalTime, 40),
+    source: str(d.source, 200),
+    notes: str(d.notes, 4000),
+    steps: lines(d.steps),
+    ingredients: lines(d.ingredients).map((l) => { const { raw, ...g } = parseIngredientLine(l); return g; }),
+  };
+  draft.category = course ? course[0] : detectCourse(draft);
+  S.draft = draft;
+  go('#/new');
+  toast('Recipe from Claude — check it, add a photo if you like, then Save.', 6000);
+}
 async function handlePhase(p) {
   if (p.phase === 'notmember' && pendingInvite.get()) {
     const code = pendingInvite.get();
@@ -1141,6 +1176,13 @@ async function handlePhase(p) {
 async function boot() {
   const m = location.hash.match(/^#\/join\/([a-z0-9]{10,40})$/i);
   if (m) { pendingInvite.set(m[1]); history.replaceState(null, '', location.pathname + location.search + '#/'); }
+  // "#/add-recipe/<data>": a recipe sent from the Recipe Reader page in Claude (opens in the editor)
+  const ar = location.hash.match(/^#\/add-recipe\/([A-Za-z0-9_-]+)$/);
+  if (ar) {
+    try { sessionStorage.setItem('family-recipes-incoming', ar[1]); } catch { /* private mode */ }
+    S.incoming = ar[1];
+    history.replaceState(null, '', location.pathname + location.search + '#/');
+  }
   // "#/import/<key>": a one-tap link that loads the encrypted family starter recipes
   const k = location.hash.match(/^#\/import\/([A-Za-z0-9_-]{40,60})$/);
   if (k) { pendingImport.set(k[1]); history.replaceState(null, '', location.pathname + location.search + '#/'); }
