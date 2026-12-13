@@ -96,6 +96,17 @@ service cloud.firestore {
                     || (atLeast('contributor') && recipeIsMine(resource.data.recipeId));
     }
 
+    // Recipes to try: each person's own list. Nobody else sees one unless its owner
+    // turns on "Share with family" (shared == true); then family members can read it.
+    // Only the owner can change or delete it. Pictures are kept inside the document.
+    match /tries/{tryId} {
+      allow read: if isMember() && (resource.data.createdBy.uid == request.auth.uid || resource.data.shared == true);
+      allow create: if isMember() && claimsMe('createdBy') && request.resource.data.shared is bool;
+      allow update: if isMember() && isMine('createdBy') && request.resource.data.createdBy == resource.data.createdBy
+                    && request.resource.data.shared is bool;
+      allow delete: if isMember() && isMine('createdBy');
+    }
+
     // Each person's own grocery list.
     match /grocery/{uid} {
       allow read, write: if isMember() && uid == request.auth.uid;
