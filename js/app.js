@@ -1519,7 +1519,8 @@ async function runTryImport() {
     const mine = S.tries.filter(isMyTry);
     const have = new Set(mine.flatMap((r) => [safeUrl(r.sourceUrl), String(r.title || '').toLowerCase()]).filter(Boolean));
     let added = 0, skipped = 0;
-    for (const [i, d] of list.entries()) {
+    // packs list the newest first; save the oldest first so the newest end up on top
+    for (const [i, d] of [...list].reverse().entries()) {
       view.innerHTML = `<p class="center muted loading">Adding your recipes to try… ${i + 1} of ${list.length}</p>`;
       const t = tryFromPack(d || {});
       if (have.has(t.sourceUrl) || have.has(t.title.toLowerCase())) { skipped++; continue; }
