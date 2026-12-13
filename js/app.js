@@ -6,7 +6,9 @@ import { addToList, combineQty, AISLE_ORDER, listToText } from './grocery.js';
 import { COURSES, PROTEINS, courseLabel, courseIcon, proteinLabel, proteinIcon, proteinOf, detectProtein, detectCourse } from './categories.js';
 import { compressImage, ocrImage, readWordDocument, readTextFile } from './importers.js';
 
-export const APP_VERSION = '2026-12-13 · Claude reader';
+export const APP_VERSION = '2026-12-13 · Claude reader 2';
+// The family curator's private Recipe Reader page in Claude (reads photos on their own Claude usage).
+const CLAUDE_READER = 'https://claude.ai/artifact/CJNwz9t9tM8SHWLwWAyhzc';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const view = $('#view');
@@ -424,6 +426,7 @@ function renderAdd() {
   view.innerHTML = `
     <h1 class="page-title">Add a recipe</h1>
     <div class="add-grid">
+      ${S.me && S.me.role === 'owner' ? `<a class="add-tile claude-tile" href="${CLAUDE_READER}" target="_blank" rel="noopener"><span aria-hidden="true">✨</span><b>Read with Claude</b><small>Best for Blue Apron cards &amp; handwriting. Opens your Recipe Reader; uses your Claude plan.</small></a>` : ''}
       <button class="add-tile" id="a-photo"><span aria-hidden="true">📸</span><b>Photos of a recipe</b><small>Recipe card, cookbook page, screenshot. Add as many photos as the recipe needs (front and back, several pages).</small></button>
       <button class="add-tile" id="a-word"><span aria-hidden="true">📄</span><b>Word or recipe file</b><small>A Word cookbook (.docx), or a recipe file someone sent you</small></button>
       <button class="add-tile" id="a-paste"><span aria-hidden="true">📋</span><b>Paste text</b><small>From an email, website or note</small></button>
@@ -1160,9 +1163,23 @@ function openIncomingRecipe() {
     ingredients: lines(d.ingredients).map((l) => { const { raw, ...g } = parseIngredientLine(l); return g; }),
   };
   draft.category = course ? course[0] : detectCourse(draft);
-  S.draft = draft;
-  go('#/new');
-  toast('Recipe from Claude — check it, add a photo if you like, then Save.', 6000);
+  const photo = typeof d.photo === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(d.photo) && d.photo.length < 200000 ? d.photo : '';
+  saveIncoming(draft, photo);
+}
+// Save a recipe that arrived from the Recipe Reader straight away, then show it.
+// Sending the same recipe twice within a few minutes opens the first copy instead of duplicating it.
+async function saveIncoming(draft, photo) {
+  const recent = S.recipes.find((r) => r.title === draft.title && r.createdBy && r.createdBy.uid === S.me.uid && Date.now() - (r.createdAt || 0) < 10 * 60 * 1000);
+  if (recent) { go('#/r/' + recent.id); toast('Already saved — here it is.'); return; }
+  view.innerHTML = '<p class="center muted loading">Saving the recipe from Claude…</p>';
+  const rid = await guard(() => S.store.saveRecipe({ ...draft, favorites: {}, ...(photo ? { thumb: photo } : {}) }));
+  if (!rid) { S.draft = draft; go('#/new'); return; }
+  if (photo) {
+    const pid = await guard(() => S.store.addPhoto(rid, { data: photo, kind: 'original', caption: 'Recipe card' }));
+    if (pid) await guard(() => S.store.patchRecipe(rid, { coverPhotoId: pid }));
+  }
+  go('#/r/' + rid);
+  toast('Saved from Claude ✓  Tap Edit if anything needs fixing.', 6000);
 }
 async function handlePhase(p) {
   if (p.phase === 'notmember' && pendingInvite.get()) {

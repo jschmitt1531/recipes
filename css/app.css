@@ -211,6 +211,7 @@ dialog::backdrop { background: rgba(28, 19, 14, .6); }
 @media (min-width: 760px) { .add-grid { grid-template-columns: repeat(4, 1fr); } }
 .add-tile { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; padding: 18px 12px; background: var(--surface); border: 1.5px solid var(--border); border-radius: var(--radius); color: var(--text); text-decoration: none; cursor: pointer; font: inherit; box-shadow: var(--shadow); }
 .add-tile:hover { border-color: var(--primary); }
+.add-tile.claude-tile { border-color: var(--primary); background: var(--primary-soft); }
 .add-tile span { font-size: 2.2rem; } .add-tile small { color: var(--muted); }
 .ex-img { max-height: 320px; display: block; margin: 0 auto 10px; border-radius: 10px; }
 .progress { position: relative; height: 26px; background: var(--surface-2); border-radius: 99px; overflow: hidden; margin-bottom: 10px; }
