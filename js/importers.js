@@ -112,12 +112,42 @@ function evenOutLight(src) {
     c.darkBoxes = findDarkBoxes(dctx.getImageData(0, 0, dw, dh).data, dw, dh)
       .map((bx) => ({ x: Math.round(bx.x / k), y: Math.round(bx.y / k), w: Math.min(w, Math.round(bx.w / k)), h: Math.min(h, Math.round(bx.h / k)), count: bx.count }));
   }
-  // background estimate: shrink a lot, blur, grow back (smooth upscale by the browser)
+  // Background estimate: shrink a lot, blur, grow back. Done by hand so it behaves the same on
+  // every browser: Safari (all iPhone browsers) ignores canvas blur filters and can sample single
+  // pixels when shrinking a lot, which would put letters into the "background" and erase them.
   const sw = Math.max(8, Math.round(w / 28)), sh = Math.max(8, Math.round(h / 28));
+  let cur = src, cw = w, chh = h;
+  while (cw / 2 >= sw * 1.5 && chh / 2 >= sh * 1.5) { // halve step by step: each step averages 2x2
+    const nw = Math.round(cw / 2), nh = Math.round(chh / 2);
+    const t = document.createElement('canvas'); t.width = nw; t.height = nh;
+    const tctx = t.getContext('2d');
+    tctx.imageSmoothingEnabled = true; tctx.imageSmoothingQuality = 'high';
+    tctx.drawImage(cur, 0, 0, cw, chh, 0, 0, nw, nh);
+    cur = t; cw = nw; chh = nh;
+  }
   const small = document.createElement('canvas'); small.width = sw; small.height = sh;
   const sctx = small.getContext('2d', { willReadFrequently: true });
-  sctx.filter = 'blur(2px)';
-  sctx.drawImage(src, 0, 0, sw, sh);
+  sctx.imageSmoothingEnabled = true; sctx.imageSmoothingQuality = 'high';
+  sctx.drawImage(cur, 0, 0, cw, chh, 0, 0, sw, sh);
+  { // two passes of a 3x3 box blur on the tiny copy
+    const sdata = sctx.getImageData(0, 0, sw, sh), d = sdata.data;
+    let gArr = new Float32Array(sw * sh);
+    for (let k = 0, i = 0; k < sw * sh; k++, i += 4) gArr[k] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    for (let pass = 0; pass < 2; pass++) {
+      const o = new Float32Array(sw * sh);
+      for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+        let sum = 0, cnt = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const yy = y + dy, xx = x + dx;
+          if (yy >= 0 && xx >= 0 && yy < sh && xx < sw) { sum += gArr[yy * sw + xx]; cnt++; }
+        }
+        o[y * sw + x] = sum / cnt;
+      }
+      gArr = o;
+    }
+    for (let k = 0, i = 0; k < sw * sh; k++, i += 4) { d[i] = d[i + 1] = d[i + 2] = gArr[k]; d[i + 3] = 255; }
+    sctx.putImageData(sdata, 0, 0);
+  }
   const img = ctx.getImageData(0, 0, w, h);
   const px = img.data;
   // reuse the output canvas to hold the grown-back background briefly (no extra full-size canvas)
