@@ -327,3 +327,8 @@ dialog:has(.lightbox) { max-height: 94dvh; }
 .card.is-tried .thumb { filter: saturate(.85); }
 span.mass { cursor: default; }
 .r-actions .btn.on { background: var(--olive); color: #fff; border-color: var(--olive); }
+.import-box{margin-top:1rem;text-align:left}
+.import-box .btn-row{display:flex;gap:.5rem;flex-wrap:wrap}
+.import-box input{flex:1;min-width:12rem}
+.import-more{grid-column:1/-1;margin:1.5rem auto 0;max-width:36rem;color:var(--muted,#7a6a58)}
+.import-more summary{cursor:pointer;text-align:center}

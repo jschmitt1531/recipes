@@ -6,7 +6,7 @@ import { addToList, combineQty, AISLE_ORDER, listToText } from './grocery.js';
 import { COURSES, PROTEINS, courseLabel, courseIcon, proteinLabel, proteinIcon, proteinOf, detectProtein, detectCourse } from './categories.js';
 import { compressImage, ocrImage, readWordDocument, readTextFile } from './importers.js';
 
-export const APP_VERSION = '2026-12-13 · recipes to try';
+export const APP_VERSION = '2026-12-13 · paste import link';
 // The family curator's private Recipe Reader page in Claude (reads photos on their own Claude usage).
 const CLAUDE_READER = 'https://claude.ai/artifact/CJNwz9t9tM8SHWLwWAyhzc';
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -1353,13 +1353,30 @@ function renderTries() {
     $('#tcat-chips').parentElement.hidden = !Object.keys(cc).length;
     $$('[data-tcat]').forEach((b) => b.onclick = () => { f.cat = b.dataset.tcat; draw(); });
     const el = $('#tcards');
-    if (!S.tries.length) { el.innerHTML = `<div class="empty"><div class="empty-leaf" aria-hidden="true">🍂</div><h2>Nothing to try yet</h2><p>Save recipes you spot on Instagram or a website, and try them when you're ready.</p><a class="btn primary" href="#/tadd">Add a recipe to try</a></div>`; return; }
-    el.innerHTML = rs.length ? rs.map(tryCard).join('') : '<p class="muted center">No recipes match.</p>';
+    if (!S.tries.length) { el.innerHTML = `<div class="empty"><div class="empty-leaf" aria-hidden="true">🍂</div><h2>Nothing to try yet</h2><p>Save recipes you spot on Instagram or a website, and try them when you're ready.</p><a class="btn primary" href="#/tadd">Add a recipe to try</a>${importBox()}</div>`; wireImportBox(); return; }
+    el.innerHTML = (rs.length ? rs.map(tryCard).join('') : '<p class="muted center">No recipes match.</p>') + `<details class="import-more"><summary>Have an import link from Claude?</summary>${importBox()}</details>`;
+    wireImportBox();
   };
   draw();
   $('#tq').addEventListener('input', (e) => { f.q = e.target.value; draw(); });
   $$('[data-tshow]').forEach((b) => b.onclick = () => { f.show = b.dataset.tshow; $$('[data-tshow]').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
   renderTries.redraw = draw;
+}
+// Paste box for a "#/import-tries/<key>" link. On iPhone a tapped link opens in Safari,
+// not in the app on the Home Screen, so pasting it here imports into the app itself.
+function importBox() {
+  return `<form class="import-box" autocomplete="off"><label class="small muted" for="tlink">Paste the import link here</label><div class="btn-row"><input id="tlink" type="url" inputmode="url" placeholder="https://…/#/import-tries/…"><button class="btn" type="submit">Add recipes</button></div></form>`;
+}
+function wireImportBox() {
+  const f = $('.import-box');
+  if (!f) return;
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    const m = String($('#tlink').value).match(/import-tries\/([A-Za-z0-9_-]{40,60})/);
+    if (!m) { toast('That doesn\'t look like an import link.', 4000); return; }
+    pendingTryImport.set(m[1]);
+    runTryImport();
+  };
 }
 function renderTry(id) {
   const r = S.tries.find((x) => x.id === id);
