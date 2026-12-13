@@ -6,7 +6,7 @@ import { addToList, combineQty, AISLE_ORDER, listToText } from './grocery.js';
 import { COURSES, PROTEINS, courseLabel, courseIcon, proteinLabel, proteinIcon, proteinOf, detectProtein, detectCourse } from './categories.js';
 import { compressImage, ocrImage, readWordDocument, readTextFile } from './importers.js';
 
-export const APP_VERSION = '2026-12-13 · Claude reader 2';
+export const APP_VERSION = '2026-12-13 · bulk photos';
 // The family curator's private Recipe Reader page in Claude (reads photos on their own Claude usage).
 const CLAUDE_READER = 'https://claude.ai/artifact/CJNwz9t9tM8SHWLwWAyhzc';
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -103,6 +103,7 @@ function route() {
   if (a === 'new') return renderEditor(null);
   if (a === 'add' || a === 'import') return renderAdd();
   if (a === 'grocery') return renderGrocery();
+  if (a === 'attach') return renderAttach();
   if (a === 'family') return renderFamily();
   renderList();
 }
@@ -248,6 +249,7 @@ function renderRecipe(id) {
         </dl>
       </header>
 
+      ${r.needsPhotos && canEdit ? `<section class="panel warn att-banner"><p><b>Add the original photos</b> — this recipe was typed up by Claude; attach the full-quality photos so everyone can read the card.</p><p class="btn-row"><a class="btn primary" href="#/attach">🖼️ Add photos</a> <button class="btn" id="skip-photos">Skip photos</button></p></section>` : ''}
       <section class="panel" id="card-panel" hidden>
         <div class="panel-head"><h2>Recipe card</h2><span class="muted small">Tap a photo to zoom</span></div>
         <div id="card-photos" class="card-photos"></div>
@@ -286,6 +288,7 @@ function renderRecipe(id) {
     </article>`;
 
   $('#fav').onclick = () => guard(() => S.store.toggleFavorite(r));
+  const sk = $('#skip-photos'); if (sk) sk.onclick = () => guard(() => S.store.patchRecipe(r.id, { needsPhotos: false }), 'OK — no photos for this one');
   $('#print').onclick = () => window.print();
   $('#share').onclick = () => shareRecipe(r, scale);
   const setScale = (k) => { S.scale[id] = Math.max(0.25, k); renderRecipe(id); };
@@ -427,6 +430,7 @@ function renderAdd() {
     <h1 class="page-title">Add a recipe</h1>
     <div class="add-grid">
       ${S.me && S.me.role === 'owner' ? `<a class="add-tile claude-tile" href="${CLAUDE_READER}" target="_blank" rel="noopener"><span aria-hidden="true">✨</span><b>Read with Claude</b><small>Best for Blue Apron cards &amp; handwriting. Opens your Recipe Reader; uses your Claude plan.</small></a>` : ''}
+      ${S.recipes.some((r) => r.needsPhotos) ? `<a class="add-tile" href="#/attach"><span aria-hidden="true">🖼️</span><b>Add original photos</b><small>${S.recipes.filter((r) => r.needsPhotos).length} recipe(s) typed up by Claude are waiting for their photos</small></a>` : ''}
       <button class="add-tile" id="a-photo"><span aria-hidden="true">📸</span><b>Photos of a recipe</b><small>Recipe card, cookbook page, screenshot. Add as many photos as the recipe needs (front and back, several pages).</small></button>
       <button class="add-tile" id="a-word"><span aria-hidden="true">📄</span><b>Word or recipe file</b><small>A Word cookbook (.docx), or a recipe file someone sent you</small></button>
       <button class="add-tile" id="a-paste"><span aria-hidden="true">📋</span><b>Paste text</b><small>From an email, website or note</small></button>
@@ -1098,6 +1102,7 @@ async function start() {
       if (keep && $('#ctext')) $('#ctext').value = keep;
       window.scrollTo(0, y);
     } else if ((h === '' || h === '#/' || h === '#') && renderList.redraw && $('#cards')) renderList.redraw();
+    else if (h === '#/attach' && !S.attaching) renderAttach();
   });
   window.addEventListener('hashchange', route);
 }
@@ -1146,6 +1151,11 @@ function openIncomingRecipe() {
   if (!can(S.me, 'addRecipe')) { toast('Your access level can\'t add recipes. Ask the family owner.', 6000); return; }
   let d;
   try { d = decodeIncoming(code); } catch { toast('That recipe link didn\'t come through completely. Send it again.', 6000); return; }
+  const list = Array.isArray(d.recipes) ? d.recipes.slice(0, 60) : [d];
+  saveIncoming(list);
+}
+// One recipe as sent by the Recipe Reader -> a recipe draft (all values plain, length-limited text).
+function draftFromReader(d) {
   const str = (v, n = 2000) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, n);
   const lines = (v) => (Array.isArray(v) ? v : str(v, 20000).split('\n')).map((x) => str(x, 400).trim()).filter(Boolean).slice(0, 80);
   const course = COURSES.find(([v, l]) => [v, l].map((x) => x.toLowerCase()).includes(str(d.course).toLowerCase()));
@@ -1163,23 +1173,104 @@ function openIncomingRecipe() {
     ingredients: lines(d.ingredients).map((l) => { const { raw, ...g } = parseIngredientLine(l); return g; }),
   };
   draft.category = course ? course[0] : detectCourse(draft);
+  // which photos this recipe was read from (file name + size), so the full-quality originals can be attached later
+  const keys = (Array.isArray(d.photoKeys) ? d.photoKeys : []).slice(0, 8)
+    .map((k) => ({ n: str(k && k.n, 120), s: Number(k && k.s) || 0 })).filter((k) => k.n);
+  if (keys.length) { draft.photoKeys = keys; draft.needsPhotos = true; }
   const photo = typeof d.photo === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(d.photo) && d.photo.length < 200000 ? d.photo : '';
-  saveIncoming(draft, photo);
+  return { draft, photo };
 }
-// Save a recipe that arrived from the Recipe Reader straight away, then show it.
-// Sending the same recipe twice within a few minutes opens the first copy instead of duplicating it.
-async function saveIncoming(draft, photo) {
-  const recent = S.recipes.find((r) => r.title === draft.title && r.createdBy && r.createdBy.uid === S.me.uid && Date.now() - (r.createdAt || 0) < 10 * 60 * 1000);
-  if (recent) { go('#/r/' + recent.id); toast('Already saved — here it is.'); return; }
-  view.innerHTML = '<p class="center muted loading">Saving the recipe from Claude…</p>';
-  const rid = await guard(() => S.store.saveRecipe({ ...draft, favorites: {}, ...(photo ? { thumb: photo } : {}) }));
-  if (!rid) { S.draft = draft; go('#/new'); return; }
-  if (photo) {
-    const pid = await guard(() => S.store.addPhoto(rid, { data: photo, kind: 'original', caption: 'Recipe card' }));
-    if (pid) await guard(() => S.store.patchRecipe(rid, { coverPhotoId: pid }));
+// Save recipes that arrived from the Recipe Reader straight away. One recipe opens it; several
+// open the "add the original photos" screen. Re-sending the same recipe within ten minutes opens
+// the first copy instead of duplicating it.
+async function saveIncoming(list) {
+  view.innerHTML = `<p class="center muted loading">Saving ${list.length === 1 ? 'the recipe' : list.length + ' recipes'} from Claude…</p>`;
+  const ids = [];
+  let dupes = 0;
+  for (const raw of list) {
+    const { draft, photo } = draftFromReader(raw || {});
+    const recent = S.recipes.find((r) => r.title === draft.title && r.createdBy && r.createdBy.uid === S.me.uid && Date.now() - (r.createdAt || 0) < 10 * 60 * 1000);
+    if (recent) { ids.push(recent.id); dupes++; continue; }
+    const rid = await guard(() => S.store.saveRecipe({ ...draft, favorites: {}, ...(photo ? { thumb: photo } : {}) }));
+    if (!rid) continue;
+    ids.push(rid);
+    if (photo) {
+      const pid = await guard(() => S.store.addPhoto(rid, { data: photo, kind: 'original', caption: 'Recipe card (small copy)' }));
+      if (pid) await guard(() => S.store.patchRecipe(rid, { coverPhotoId: pid }));
+    }
   }
-  go('#/r/' + rid);
-  toast('Saved from Claude ✓  Tap Edit if anything needs fixing.', 6000);
+  const waiting = S.recipes.filter((r) => ids.includes(r.id) && r.needsPhotos).length || list.filter((x) => x && Array.isArray(x.photoKeys) && x.photoKeys.length).length;
+  if (list.length === 1 && ids[0] && !waiting) {
+    go('#/r/' + ids[0]);
+    toast(dupes ? 'Already saved — here it is.' : 'Saved from Claude ✓  Tap Edit if anything needs fixing.', 6000);
+    return;
+  }
+  S.lastBatch = ids;
+  go('#/attach');
+  toast(`Saved ${ids.length - dupes} recipe${ids.length - dupes === 1 ? '' : 's'} from Claude ✓${dupes ? ` (${dupes} already saved)` : ''}`, 6000);
+}
+
+// ---- attach the full-quality original photos to recipes typed up by Claude ----
+function renderAttach() {
+  const waiting = S.recipes.filter((r) => r.needsPhotos && (r.photoKeys || []).length).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  view.innerHTML = `
+    <h1 class="page-title">Add the original photos</h1>
+    ${waiting.length ? `
+      <p>Claude typed these up from your photos. Now choose <b>the same photos</b> from your camera roll — all at once is fine — and each one is attached to its recipe at full quality, so everyone can read the original card.</p>
+      <p><button class="btn primary big wide" id="att-pick">🖼️ Choose the photos</button></p>
+      <div id="att-progress" class="progress" hidden><div></div><span></span></div>
+      <p id="att-result" class="muted"></p>
+      <section class="panel"><h2>${waiting.length} recipe${waiting.length === 1 ? '' : 's'} waiting for photos</h2>
+        <ul class="att-list">${waiting.map((r) => `<li><a href="#/r/${esc(r.id)}">${esc(r.title)}</a><span class="muted small">${(r.photoKeys || []).map((k) => esc(k.n)).join(', ')}</span></li>`).join('')}</ul>
+        <p class="muted small">Photos you don't have any more? Open the recipe and tap <b>Skip photos</b>.</p>
+      </section>` : `<div class="empty"><div class="empty-leaf" aria-hidden="true">✓</div><p>No recipes are waiting for photos.</p><a class="btn" href="#/">Back to recipes</a></div>`}`;
+  const pick = $('#att-pick');
+  if (!pick) return;
+  pick.onclick = async () => {
+    const files = await pickFiles('image/*', true);
+    if (!files.length) return;
+    pick.disabled = true; S.attaching = true;
+    const prog = $('#att-progress'); prog.hidden = false;
+    const setProg = (i, n) => { $('div', prog).style.width = Math.round((i / n) * 100) + '%'; $('span', prog).textContent = `Attaching photo ${Math.min(i + 1, n)} of ${n}…`; };
+    // match files to the photo keys: exact name + size, then name alone, then the same order
+    const slots = [];
+    for (const r of waiting) (r.photoKeys || []).forEach((k, i) => slots.push({ r, k, i, file: null }));
+    const free = [...files];
+    const take = (pred) => { for (const sl of slots) { if (sl.file) continue; const j = free.findIndex((f) => pred(f, sl.k)); if (j >= 0) { sl.file = free[j]; free.splice(j, 1); } } };
+    const norm = (n) => String(n || '').toLowerCase().replace(/\.(heic|heif|jpe?g|png|webp)$/, '');
+    take((f, k) => f.name === k.n && f.size === k.s);
+    take((f, k) => norm(f.name) === norm(k.n) && !['image', 'photo'].includes(norm(f.name)));
+    const open = slots.filter((sl) => !sl.file);
+    if (open.length && free.length === open.length) open.forEach((sl, i) => { sl.file = free[i]; }), free.length = 0;
+    const matched = slots.filter((sl) => sl.file);
+    let done = 0, recipesDone = new Set();
+    for (const sl of matched) {
+      setProg(done, matched.length);
+      try {
+        const data = await compressImage(sl.file, 1600, 0.82);
+        const pid = await S.store.addPhoto(sl.r.id, { data, kind: 'original', caption: (sl.r.photoKeys.length > 1 ? `Recipe card (photo ${sl.i + 1})` : 'Recipe card') });
+        if (sl.i === 0) await S.store.patchRecipe(sl.r.id, { thumb: await compressImage(data, 640, 0.7), coverPhotoId: pid });
+        recipesDone.add(sl.r.id);
+      } catch (e) { console.error(e); }
+      done++;
+    }
+    for (const id of recipesDone) {
+      const r = waiting.find((x) => x.id === id);
+      const all = slots.filter((sl) => sl.r.id === id).every((sl) => sl.file);
+      if (all) await guard(() => S.store.patchRecipe(id, { needsPhotos: false }));
+      // the small copy that came with the link is no longer needed once the original is there
+      if (all && r) {
+        await new Promise((res) => { let off = null, got = false; off = S.store.subscribePhotos(id, (ps) => { if (got) return; got = true; setTimeout(() => off && off(), 0); res(ps); }); }).then(async (ps) => {
+          for (const p of ps || []) if (/small copy/.test(p.caption || '')) await guard(() => S.store.deletePhoto(id, p.id));
+        }).catch(() => {});
+      }
+    }
+    prog.hidden = true; S.attaching = false;
+    toast(`Attached ${matched.length} photo${matched.length === 1 ? '' : 's'} to ${recipesDone.size} recipe${recipesDone.size === 1 ? '' : 's'}`, 6000);
+    renderAttach();
+    const res = $('#att-result');
+    if (res) res.textContent = `Attached ${matched.length} photo${matched.length === 1 ? '' : 's'}.` + (free.length ? ` ${free.length} photo${free.length === 1 ? '' : 's'} didn't match any recipe waiting for photos.` : '');
+  };
 }
 async function handlePhase(p) {
   if (p.phase === 'notmember' && pendingInvite.get()) {

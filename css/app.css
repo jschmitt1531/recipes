@@ -218,6 +218,12 @@ dialog::backdrop { background: rgba(28, 19, 14, .6); }
 .progress div { position: absolute; inset: 0 auto 0 0; background: var(--mustard); width: 0; transition: width .2s; }
 .progress span { position: relative; display: block; text-align: center; font-size: .82rem; font-weight: 700; line-height: 26px; }
 
+/* original photos for Claude-typed recipes */
+.att-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.att-list li { display: flex; flex-direction: column; border-bottom: 1px dashed var(--border); padding-bottom: 6px; }
+.att-list .small { overflow-wrap: anywhere; }
+.att-banner p { margin: 0 0 8px; }
+
 /* photo recipes */
 .ph-save { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
 .card-photos { display: grid; gap: 10px; }
