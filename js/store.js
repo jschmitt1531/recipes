@@ -47,10 +47,10 @@ function emitter() {
 // ---------------------------------------------------------------- Local ---
 function idb() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open('family-recipes', 1);
+    const r = indexedDB.open('family-recipes', 2);
     r.onupgradeneeded = () => {
       const db = r.result;
-      for (const s of ['recipes', 'comments', 'photos', 'kv']) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' });
+      for (const s of ['recipes', 'comments', 'photos', 'kv', 'tries']) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' });
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
@@ -140,10 +140,29 @@ export class LocalStore {
   async removeMember() {}
   async getGrocery() { return (await this._kv('grocery')) || []; }
   async saveGrocery(list) { await this._kv('grocery', list); }
-  async exportAll() { return { recipes: await this._all('recipes'), comments: await this._all('comments'), photos: await this._all('photos') }; }
+  // ---- recipes to try: each person's own list (shared with the family only if they choose)
+  async _emitTries() { this.ev.emit('tries', await this._all('tries')); }
+  subscribeTries(cb) { const off = this.ev.on('tries', cb); this._emitTries(); return off; }
+  async saveTry(r) {
+    const now = Date.now();
+    const rec = { ...r, id: r.id || newId(), updatedAt: now };
+    if (!r.createdAt) { rec.createdAt = now; rec.createdBy = { uid: this.me.uid, name: this.me.name }; }
+    if (rec.shared == null) rec.shared = false;
+    await tx(this.db, 'tries', 'readwrite', (s) => s.put(rec));
+    this._emitTries();
+    return rec.id;
+  }
+  async patchTry(id, patch) {
+    const r = await tx(this.db, 'tries', 'readonly', (s) => s.get(id));
+    if (!r) return;
+    await tx(this.db, 'tries', 'readwrite', (s) => s.put({ ...r, ...patch, updatedAt: Date.now() }));
+    this._emitTries();
+  }
+  async deleteTry(id) { await tx(this.db, 'tries', 'readwrite', (s) => s.delete(id)); this._emitTries(); }
+  async exportAll() { return { tries: await this._all('tries'), recipes: await this._all('recipes'), comments: await this._all('comments'), photos: await this._all('photos') }; }
   async importAll(data) {
-    for (const store of ['recipes', 'comments', 'photos']) for (const x of data[store] || []) await tx(this.db, store, 'readwrite', (s) => s.put(x));
-    this._emitRecipes();
+    for (const store of ['recipes', 'comments', 'photos', 'tries']) for (const x of data[store] || []) await tx(this.db, store, 'readwrite', (s) => s.put(x));
+    this._emitRecipes(); this._emitTries();
   }
   async signOut() {}
 }
@@ -340,16 +359,43 @@ export class FirebaseStore {
     return s.exists() ? s.data().items || [] : [];
   }
   async saveGrocery(items) { await this.F.setDoc(this.F.doc(this.db, 'grocery', this.me.uid), { items: JSON.parse(JSON.stringify(items)) }); }
+  // ---- recipes to try: your own list, plus any a relative chose to share with the family.
+  // Two queries, because the rules only let you read your own or shared ones.
+  subscribeTries(cb) {
+    const { collection, onSnapshot, query, where } = this.F;
+    const col = collection(this.db, 'tries');
+    let mine = [], shared = [];
+    const emit = () => { const m = new Map(); for (const r of [...shared, ...mine]) m.set(r.id, r); cb([...m.values()]); };
+    const map = (s) => s.docs.map((d) => ({ ...d.data(), id: d.id }));
+    const a = onSnapshot(query(col, where('createdBy.uid', '==', this.me.uid)), (s) => { mine = map(s); emit(); }, (e) => { console.error('tries', e); emit(); });
+    const b = onSnapshot(query(col, where('shared', '==', true)), (s) => { shared = map(s); emit(); }, (e) => { console.error('shared tries', e); });
+    return () => { a(); b(); };
+  }
+  async saveTry(r) {
+    const { doc, setDoc } = this.F;
+    const now = Date.now();
+    const rec = JSON.parse(JSON.stringify({ ...r, updatedAt: now }));
+    if (!r.createdAt) { rec.createdAt = now; rec.createdBy = { uid: this.me.uid, name: this.me.name }; }
+    rec.shared = !!rec.shared;
+    const id = r.id || newId();
+    delete rec.id;
+    await setDoc(doc(this.db, 'tries', id), rec);
+    return id;
+  }
+  async patchTry(id, patch) { await this.F.updateDoc(this.F.doc(this.db, 'tries', id), { ...patch, updatedAt: Date.now() }); }
+  async deleteTry(id) { await this.F.deleteDoc(this.F.doc(this.db, 'tries', id)); }
   async exportAll() {
-    const { collection, getDocs } = this.F;
+    const { collection, getDocs, query, where } = this.F;
+    const tries = (await getDocs(query(collection(this.db, 'tries'), where('createdBy.uid', '==', this.me.uid)))).docs.map((d) => ({ ...d.data(), id: d.id }));
     const recipes = (await getDocs(collection(this.db, 'recipes'))).docs.map((d) => ({ ...d.data(), id: d.id }));
     const photos = (await getDocs(collection(this.db, 'photos'))).docs.map((d) => ({ ...d.data(), id: d.id }));
     const comments = [];
     for (const r of recipes) (await getDocs(collection(this.db, 'recipes', r.id, 'comments'))).forEach((d) => comments.push({ ...d.data(), id: d.id, recipeId: r.id }));
-    return { recipes, comments, photos };
+    return { recipes, comments, photos, tries };
   }
   async importAll(data) {
     const { doc, setDoc } = this.F;
+    for (const r of data.tries || []) { const { id, ...rest } = r; if (rest.createdBy && rest.createdBy.uid === this.me.uid) await setDoc(doc(this.db, 'tries', id), rest); }
     for (const r of data.recipes || []) { const { id, ...rest } = r; await setDoc(doc(this.db, 'recipes', id), rest); }
     for (const p of data.photos || []) { const { id, ...rest } = p; await setDoc(doc(this.db, 'photos', id), { ...rest, by: rest.by && rest.by.uid ? { ...rest.by, uid: this.me.uid } : { uid: this.me.uid, name: this.me.name } }); }
     for (const c of data.comments || []) { const { id, recipeId, ...rest } = c; await setDoc(doc(this.db, 'recipes', recipeId, 'comments', id), { ...rest, by: { ...(rest.by || {}), uid: this.me.uid } }); }

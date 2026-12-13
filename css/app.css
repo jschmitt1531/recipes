@@ -321,3 +321,9 @@ dialog:has(.lightbox) { max-height: 94dvh; }
   .hero { display: none; } .r-head { margin: 0; box-shadow: none; border: 0; }
   .panel { box-shadow: none; border: 0; padding: 0 0 12px; }
 }
+
+/* recipes to try */
+.ribbon.tried { background: var(--olive); color: #fff; }
+.card.is-tried .thumb { filter: saturate(.85); }
+span.mass { cursor: default; }
+.r-actions .btn.on { background: var(--olive); color: #fff; border-color: var(--olive); }

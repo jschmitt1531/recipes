@@ -6,7 +6,7 @@ import { addToList, combineQty, AISLE_ORDER, listToText } from './grocery.js';
 import { COURSES, PROTEINS, courseLabel, courseIcon, proteinLabel, proteinIcon, proteinOf, detectProtein, detectCourse } from './categories.js';
 import { compressImage, ocrImage, readWordDocument, readTextFile } from './importers.js';
 
-export const APP_VERSION = '2026-12-13 · bulk photos';
+export const APP_VERSION = '2026-12-13 · recipes to try';
 // The family curator's private Recipe Reader page in Claude (reads photos on their own Claude usage).
 const CLAUDE_READER = 'https://claude.ai/artifact/CJNwz9t9tM8SHWLwWAyhzc';
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -14,7 +14,8 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const view = $('#view');
 
 const S = {
-  store: null, me: null, recipes: [], grocery: [], draft: null,
+  store: null, me: null, recipes: [], tries: [], grocery: [], draft: null,
+  tryFilter: { q: '', show: 'all', cat: '' },
   filter: { q: '', show: 'all', cat: '', protein: '', by: '', sort: 'new' },
   scale: {}, gramsOnly: false, unsub: [],
 };
@@ -94,8 +95,8 @@ function route() {
   S.unsub.forEach((f) => f()); S.unsub = [];
   const h = location.hash.replace(/^#/, '') || '/';
   const [, a, b] = h.split('/');
-  if (a !== 'new' && a !== 'edit') S.draft = null;
-  $$('.tabs a').forEach((el) => el.classList.toggle('on', el.dataset.tab === (a || 'recipes') || (a === 'r' && el.dataset.tab === 'recipes') || ((a === 'new' || a === 'edit' || a === 'import') && el.dataset.tab === 'add')));
+  if (!['new', 'edit', 'tnew', 'tedit'].includes(a)) S.draft = null;
+  $$('.tabs a').forEach((el) => el.classList.toggle('on', el.dataset.tab === (a || 'recipes') || (a === 'r' && el.dataset.tab === 'recipes') || ((a === 'new' || a === 'edit' || a === 'import') && el.dataset.tab === 'add') || (['t', 'tnew', 'tedit', 'tadd'].includes(a) && el.dataset.tab === 'try')));
   window.scrollTo(0, 0);
   if (!a) return renderList();
   if (a === 'r' && b) return renderRecipe(b);
@@ -105,6 +106,11 @@ function route() {
   if (a === 'grocery') return renderGrocery();
   if (a === 'attach') return renderAttach();
   if (a === 'family') return renderFamily();
+  if (a === 'try') return renderTries();
+  if (a === 't' && b) return renderTry(b);
+  if (a === 'tedit' && b) return renderEditor(b, 'try');
+  if (a === 'tnew') return renderEditor(null, 'try');
+  if (a === 'tadd') return renderTryAdd();
   renderList();
 }
 const go = (h) => { if (location.hash === h) route(); else location.hash = h; };
@@ -684,16 +690,18 @@ function renderCookbook(source, fileName, auto = false) {
 function blankRecipe() {
   return { title: '', from: '', description: '', category: '', tags: [], servings: 4, prepTime: '', cookTime: '', source: '', ingredients: [], steps: [], notes: '' };
 }
-function renderEditor(id) {
+// book 'try' edits a recipe in your own "To try" list instead of the family book.
+function renderEditor(id, book = 'family') {
+  const isTry = book === 'try';
   let r;
   if (id) {
-    const orig = S.recipes.find((x) => x.id === id);
+    const orig = (isTry ? S.tries : S.recipes).find((x) => x.id === id);
     if (!orig) { view.innerHTML = '<p class="center muted">Recipe not found.</p>'; return; }
-    if (!can(S.me, 'editRecipe', orig)) { view.innerHTML = '<p class="center muted">You can only edit recipes you added. Ask an Editor or the family owner.</p>'; return; }
+    if (isTry ? !isMyTry(orig) : !can(S.me, 'editRecipe', orig)) { view.innerHTML = `<p class="center muted">${isTry ? 'Only the person who saved this recipe can change it.' : 'You can only edit recipes you added. Ask an Editor or the family owner.'}</p>`; return; }
     r = S.draft && S.draft.id === id ? S.draft : JSON.parse(JSON.stringify(orig));
   } else {
-    if (!can(S.me, 'addRecipe')) { view.innerHTML = '<p class="center muted">Viewers can\'t add recipes.</p>'; return; }
-    r = S.draft && !S.draft.id ? S.draft : blankRecipe();
+    if (!isTry && !can(S.me, 'addRecipe')) { view.innerHTML = '<p class="center muted">Viewers can\'t add recipes.</p>'; return; }
+    r = S.draft && !S.draft.id && !!S.draft._try === isTry ? S.draft : { ...blankRecipe(), ...(isTry ? { _try: true, creator: '', sourceUrl: '', recipeUrl: '' } : {}) };
   }
   if (!r.ingredients.length) r.ingredients.push({ qty: null, unit: '', item: '', note: '' });
   if (!r.steps.length) r.steps.push('');
@@ -701,7 +709,7 @@ function renderEditor(id) {
   const unitOpts = (sel) => `<option value="">—</option>${Object.keys(UNITS).map((u) => `<option value="${u}" ${sel === u ? 'selected' : ''}>${UNITS[u].label}</option>`).join('')}`;
   view.innerHTML = `
     <form id="ed" class="editor" novalidate>
-      <div class="ed-top"><a href="${id ? '#/r/' + esc(id) : '#/add'}" class="link" id="cancel">Cancel</a><h1>${id ? 'Edit recipe' : 'New recipe'}</h1><button class="btn primary">Save</button></div>
+      <div class="ed-top"><a href="${isTry ? (id ? '#/t/' + esc(id) : '#/try') : id ? '#/r/' + esc(id) : '#/add'}" class="link" id="cancel">Cancel</a><h1>${isTry ? (id ? 'Edit recipe to try' : 'New recipe to try') : id ? 'Edit recipe' : 'New recipe'}</h1><button class="btn primary">Save</button></div>
       ${(r._originals || []).length ? `<details class="panel" open><summary>${r._originals.length === 1 ? 'Original photo' : `${r._originals.length} original photos`} (kept with the recipe)</summary><div class="ph-row">${r._originals.map((d, i) => `<img class="ex-img" src="${esc(d)}" alt="Original recipe photo ${i + 1}">`).join('')}</div></details>` : ''}
       <section class="panel">
         <label>Title<input name="title" required value="${esc(r.title)}" placeholder="Grandma's Apple Pie"></label>
@@ -719,9 +727,13 @@ function renderEditor(id) {
           <label>Cook time<input name="cookTime" value="${esc(r.cookTime)}" placeholder="1 hr"></label>
           <label>Source<input name="source" value="${esc(r.source)}" placeholder="Aunt May's card, a website…"></label>
         </div>
-        <div class="row3">
+        ${isTry ? `<div class="row3">
+          <label>Creator<input name="creator" value="${esc(r.creator || '')}" placeholder="@someone on Instagram"></label>
+          <label>Post link<input name="sourceUrl" type="url" value="${esc(r.sourceUrl || '')}" placeholder="https://www.instagram.com/p/…"></label>
+          <label>Full recipe page<input name="recipeUrl" type="url" value="${esc(r.recipeUrl || '')}" placeholder="https://…"></label>
+        </div>` : `<div class="row3">
           <label>Whose recipe<input name="from" value="${esc(r.from || '')}" placeholder="Nanny, Dad, Aunt May…"></label>
-        </div>
+        </div>`}
         <div class="cover-row">
           ${r.thumb ? `<img class="cover-prev" src="${esc(r.thumb)}" alt="Cover photo">` : ''}
           <button type="button" class="btn" id="cover">${r.thumb ? 'Change cover photo' : '📷 Add cover photo'}</button>
@@ -761,7 +773,7 @@ function renderEditor(id) {
   const form = $('#ed');
   const sync = () => {
     const fd = new FormData(form);
-    for (const k of ['title', 'from', 'description', 'category', 'prepTime', 'cookTime', 'source', 'notes']) r[k] = (fd.get(k) || '').toString();
+    for (const k of ['title', 'from', 'description', 'category', 'prepTime', 'cookTime', 'source', 'notes', ...(isTry ? ['creator', 'sourceUrl', 'recipeUrl'] : [])]) r[k] = (fd.get(k) || '').toString();
     r.servings = parseNumber(fd.get('servings')) || null;
     r.protein = (fd.get('protein') || '').toString();
     r.tags = (fd.get('tags') || '').toString().split(',').map((s) => s.trim()).filter(Boolean);
@@ -773,7 +785,7 @@ function renderEditor(id) {
     });
     r.steps = $$('[data-f="step"]', form).map((t) => t.value.trim());
   };
-  const rerender = () => { sync(); renderEditor(id); };
+  const rerender = () => { sync(); renderEditor(id, book); };
   // live weight estimate as you type
   form.addEventListener('input', (e) => {
     const row = e.target.closest('.ing-row');
@@ -799,21 +811,21 @@ function renderEditor(id) {
     sync();
     const i = +row.dataset.i;
     r.ingredients[i] = { ...r.ingredients[i], ...p, section: r.ingredients[i].section };
-    renderEditor(id);
+    renderEditor(id, book);
   });
   $$('.ing-row [data-mv], .step-row [data-mv]', form).forEach((b) => b.onclick = () => {
     sync();
     const row = b.closest('[data-i]'); const i = +row.dataset.i; const arr = row.classList.contains('ing-row') ? r.ingredients : r.steps;
     const j = i + +b.dataset.mv; if (j < 0 || j >= arr.length) return;
-    [arr[i], arr[j]] = [arr[j], arr[i]]; renderEditor(id);
+    [arr[i], arr[j]] = [arr[j], arr[i]]; renderEditor(id, book);
   });
   $$('[data-rm]', form).forEach((b) => b.onclick = () => {
     sync();
     const row = b.closest('[data-i]'); const arr = row.classList.contains('ing-row') ? r.ingredients : r.steps;
-    arr.splice(+row.dataset.i, 1); renderEditor(id);
+    arr.splice(+row.dataset.i, 1); renderEditor(id, book);
   });
-  $('#add-ing').onclick = () => { sync(); r.ingredients.push({ qty: null, unit: '', item: '', note: '', section: (r.ingredients[r.ingredients.length - 1] || {}).section || '' }); renderEditor(id); $$('.ing-row .q').pop().focus(); };
-  $('#add-step').onclick = () => { sync(); r.steps.push(''); renderEditor(id); $$('[data-f="step"]').pop().focus(); };
+  $('#add-ing').onclick = () => { sync(); r.ingredients.push({ qty: null, unit: '', item: '', note: '', section: (r.ingredients[r.ingredients.length - 1] || {}).section || '' }); renderEditor(id, book); $$('.ing-row .q').pop().focus(); };
+  $('#add-step').onclick = () => { sync(); r.steps.push(''); renderEditor(id, book); $$('[data-f="step"]').pop().focus(); };
   $('#bulk-ing').onclick = () => {
     const d = $('#modal');
     d.innerHTML = `<form method="dialog" class="bulk"><h2>Paste ingredients</h2><p class="muted small">One per line, e.g. “2 cups flour, sifted”.</p><textarea rows="10" id="bulk-t" aria-label="Ingredient lines"></textarea><p class="btn-row"><button class="btn" value="cancel">Cancel</button> <button class="btn primary" value="ok">Add</button></p></form>`;
@@ -823,14 +835,14 @@ function renderEditor(id) {
       sync();
       const lines = $('#bulk-t', d).value.split('\n').map((l) => l.trim()).filter(Boolean);
       r.ingredients = r.ingredients.filter((g) => g.item || g.qty != null).concat(lines.map(parseIngredientLine));
-      renderEditor(id);
+      renderEditor(id, book);
     }, { once: true });
   };
   $('#cover').onclick = async () => {
     const f = await pickFile('image/*'); if (!f) return;
     sync();
     r._cover = await guard(() => compressImage(f));
-    if (r._cover) { r.thumb = await compressImage(r._cover, 640, 0.7); renderEditor(id); }
+    if (r._cover) { r.thumb = await compressImage(r._cover, 640, 0.7); renderEditor(id, book); }
   };
   $('#cancel').onclick = () => { S.draft = null; };
   form.onsubmit = async (e) => {
@@ -840,7 +852,15 @@ function renderEditor(id) {
     const clean = { ...r };
     clean.ingredients = r.ingredients.filter((g) => g.item || g.qty != null).map(({ raw, ...g }) => g);
     clean.steps = r.steps.filter(Boolean);
-    const { _originals, _cover } = clean; delete clean._originals; delete clean._original; delete clean._cover;
+    const { _originals, _cover } = clean; delete clean._originals; delete clean._original; delete clean._cover; delete clean._try;
+    if (isTry) {
+      clean.sourceUrl = safeUrl(clean.sourceUrl); clean.recipeUrl = safeUrl(clean.recipeUrl);
+      if (_cover) clean.image = _cover;
+      const tid = await guard(() => S.store.saveTry(clean));
+      if (!tid) return;
+      S.draft = null; toast('Saved to your To try list'); go('#/t/' + tid);
+      return;
+    }
     if (!clean.favorites) clean.favorites = {};
     const btns = $$('button', form); btns.forEach((b) => (b.disabled = true));
     const rid = await guard(() => S.store.saveRecipe(clean));
@@ -1104,6 +1124,13 @@ async function start() {
     } else if ((h === '' || h === '#/' || h === '#') && renderList.redraw && $('#cards')) renderList.redraw();
     else if (h === '#/attach' && !S.attaching) renderAttach();
   });
+  S.store.subscribeTries((ts) => {
+    S.tries = ts;
+    const h = location.hash;
+    if (h.startsWith('#/t/')) { const y = window.scrollY; renderTry(h.slice(4)); window.scrollTo(0, y); }
+    else if (h === '#/try' && renderTries.redraw && $('#tcards')) renderTries.redraw();
+    if (pendingTryImport.get()) runTryImport();
+  });
   window.addEventListener('hashchange', route);
 }
 
@@ -1272,6 +1299,277 @@ function renderAttach() {
     if (res) res.textContent = `Attached ${matched.length} photo${matched.length === 1 ? '' : 's'}.` + (free.length ? ` ${free.length} photo${free.length === 1 ? '' : 's'} didn't match any recipe waiting for photos.` : '');
   };
 }
+// ---------------------------------------------------------- recipes to try ---
+// Each person's own list of recipes they want to try (from Instagram, websites, friends).
+// Private by default; "Share with family" lets the family see it, and Share sends it anywhere.
+const isMyTry = (r) => !!(r && r.createdBy && S.me && r.createdBy.uid === S.me.uid);
+function safeUrl(u) {
+  const v = String(u || '').trim();
+  try { const x = new URL(v); return x.protocol === 'https:' || x.protocol === 'http:' ? x.href : ''; } catch { return ''; }
+}
+const creatorText = (r) => { const c = String(r.creator || '').trim(); return c && !/\s/.test(c) && !c.startsWith('@') ? '@' + c : c; };
+function tryCard(r) {
+  const mine = isMyTry(r);
+  return `<a class="card ${r.tried ? 'is-tried' : ''}" href="#/t/${esc(r.id)}">
+    <div class="thumb" ${r.thumb ? `style="background-image:url('${esc(r.thumb)}')"` : ''}>${r.thumb ? '' : '<span aria-hidden="true">🍂</span>'}
+      ${r.tried ? '<span class="ribbon tried">✓ Tried</span>' : ''}</div>
+    <div class="card-body">
+      <h3>${esc(r.title || 'Untitled recipe')}</h3>
+      <p class="meta">${r.category ? `<span class="tag">${esc(courseIcon(r.category) + ' ' + courseLabel(r.category))}</span>` : ''} ${creatorText(r) ? `from <b>${esc(creatorText(r))}</b>` : ''}</p>
+      <p class="meta small">${mine ? (r.shared ? '👪 Shared with family' : '🔒 Just you') : `Shared by <b>${esc(r.createdBy && r.createdBy.name)}</b>`}</p>
+    </div></a>`;
+}
+function renderTries() {
+  const f = S.tryFilter;
+  view.innerHTML = `
+    <section class="list-head">
+      <h1 class="page-title">Recipes to try</h1>
+      <p class="muted small">Your own list. Only you see it, unless you share a recipe with the family or send it to someone.</p>
+      <div class="search"><span aria-hidden="true">🔍</span><input id="tq" type="search" placeholder="Search recipes to try…" value="${esc(f.q)}" aria-label="Search recipes to try"></div>
+      <div class="chips" role="group" aria-label="Show">
+        ${[['all', 'All'], ['todo', 'Not tried yet'], ['tried', '✓ Tried'], ['shared', '👪 I shared'], ['family', 'From family']].map(([k, l]) => `<button class="chip ${f.show === k ? 'on' : ''}" data-tshow="${k}">${l}</button>`).join('')}
+      </div>
+      <div class="chip-row"><span class="chip-label">Course</span><div class="chips" role="group" aria-label="Course" id="tcat-chips"></div></div>
+      <p class="btn-row"><a class="btn primary" href="#/tadd">＋ Add a recipe to try</a></p>
+    </section>
+    <section id="tcards" class="cards"></section>`;
+  const draw = () => {
+    const q = f.q.trim().toLowerCase();
+    const rs = S.tries.filter((r) => {
+      if (f.show === 'todo' && r.tried) return false;
+      if (f.show === 'tried' && !r.tried) return false;
+      if (f.show === 'shared' && !(isMyTry(r) && r.shared)) return false;
+      if (f.show === 'family' && isMyTry(r)) return false;
+      if (f.cat && r.category !== f.cat) return false;
+      if (q) {
+        const hay = [r.title, r.description, r.notes, r.creator, courseLabel(r.category), (r.tags || []).join(' '), ...(r.ingredients || []).map((i) => i.item)].join(' ').toLowerCase();
+        return q.split(/\s+/).every((w) => hay.includes(w));
+      }
+      return true;
+    }).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const cc = S.tries.reduce((m, r) => { if (r.category) m[r.category] = (m[r.category] || 0) + 1; return m; }, {});
+    const chip = (val, on, label, n) => `<button class="chip ${on ? 'on' : ''}" data-tcat="${esc(val)}">${label}${n != null ? ` <span class="n">${n}</span>` : ''}</button>`;
+    $('#tcat-chips').innerHTML = chip('', !f.cat, 'All') + COURSES.filter(([v]) => cc[v] || f.cat === v).map(([v, l, i]) => chip(v, f.cat === v, `${i} ${esc(l)}`, cc[v] || 0)).join('');
+    $('#tcat-chips').parentElement.hidden = !Object.keys(cc).length;
+    $$('[data-tcat]').forEach((b) => b.onclick = () => { f.cat = b.dataset.tcat; draw(); });
+    const el = $('#tcards');
+    if (!S.tries.length) { el.innerHTML = `<div class="empty"><div class="empty-leaf" aria-hidden="true">🍂</div><h2>Nothing to try yet</h2><p>Save recipes you spot on Instagram or a website, and try them when you're ready.</p><a class="btn primary" href="#/tadd">Add a recipe to try</a></div>`; return; }
+    el.innerHTML = rs.length ? rs.map(tryCard).join('') : '<p class="muted center">No recipes match.</p>';
+  };
+  draw();
+  $('#tq').addEventListener('input', (e) => { f.q = e.target.value; draw(); });
+  $$('[data-tshow]').forEach((b) => b.onclick = () => { f.show = b.dataset.tshow; $$('[data-tshow]').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
+  renderTries.redraw = draw;
+}
+function renderTry(id) {
+  const r = S.tries.find((x) => x.id === id);
+  if (!r) { view.innerHTML = '<p class="center muted">Loading… (or this recipe was removed or is no longer shared)</p><p class="center"><a href="#/try">Back to recipes to try</a></p>'; return; }
+  const mine = isMyTry(r);
+  const key = 't:' + id;
+  const scale = S.scale[key] || 1;
+  const baseServ = +r.servings || 0;
+  const ings = r.ingredients || [];
+  let lastSection = null;
+  const ingHtml = ings.map((ing, i) => {
+    const m = massOf(ing, scale);
+    const qt = qtyText(ing.qty, ing.qtyMax, ing.unit, scale);
+    const ul = ing.unit ? unitLabel(ing.unit, (ing.qtyMax || ing.qty) * scale) : '';
+    const sec = ing.section && ing.section !== lastSection ? `<li class="ing-sec">${esc(ing.section)}</li>` : '';
+    lastSection = ing.section || lastSection;
+    const amount = S.gramsOnly && m.grams != null ? `<b>${(m.exact ? '' : '≈') + formatGrams(m.grams)}</b>` : `<b>${esc(qt)} ${esc(ul)}</b>`;
+    const massTxt = m.grams == null ? '' : (S.gramsOnly ? `${qt} ${ul}` : (m.exact ? '' : '≈') + formatGrams(m.grams));
+    return `${sec}<li class="ing"><label><input type="checkbox" data-ing="${i}" checked><span class="amt">${amount}</span> <span class="item">${esc(ing.item)}</span>${ing.note ? ` <span class="note">${esc(ing.note)}</span>` : ''}</label>${massTxt ? `<span class="mass ${m.guess ? 'guess' : ''}">${esc(massTxt)}</span>` : ''}</li>`;
+  }).join('');
+  const post = safeUrl(r.sourceUrl), page = safeUrl(r.recipeUrl);
+  view.innerHTML = `
+    <article class="recipe">
+      <div class="hero" ${r.thumb ? `style="background-image:url('${esc(r.thumb)}')"` : ''}>
+        <a class="back" href="#/try" aria-label="Back to recipes to try">‹</a>
+      </div>
+      <header class="r-head">
+        <p class="eyebrow">To try${r.category ? ' · ' + esc(courseLabel(r.category)) : ''}${(r.tags || []).length ? ' · ' + (r.tags || []).map(esc).join(', ') : ''}</p>
+        <h1>${esc(r.title)}</h1>
+        ${r.description ? `<p class="lede">${esc(r.description)}</p>` : ''}
+        <p class="byline">${creatorText(r) ? `From <b>${esc(creatorText(r))}</b>` : ''}${post ? ` · <a href="${esc(post)}" target="_blank" rel="noopener noreferrer">${/instagram\.com/.test(post) ? 'See the post on Instagram' : 'Original post'}</a>` : ''}${page ? ` · <a href="${esc(page)}" target="_blank" rel="noopener noreferrer">Full recipe page</a>` : ''}</p>
+        <p class="byline">${mine ? (r.shared ? '👪 Shared with the family' : '🔒 Only you can see this') : `Shared with the family by <b>${esc(r.createdBy && r.createdBy.name)}</b>`} · saved ${esc(when(r.createdAt))}</p>
+        <div class="r-actions">
+          ${mine ? `<button class="btn ${r.tried ? 'on' : ''}" id="tried" aria-pressed="${!!r.tried}">${r.tried ? '✓ Tried it' : 'Mark as tried'}</button>` : ''}
+          <button class="btn" id="tshare">Share</button>
+          ${mine ? `<button class="btn" id="tfam" aria-pressed="${!!r.shared}">${r.shared ? '🔒 Make private' : '👪 Share with family'}</button>` : ''}
+          ${mine ? `<a class="btn" href="#/tedit/${esc(r.id)}">✎ Edit</a>` : ''}
+          ${can(S.me, 'addRecipe') ? '<button class="btn" id="tobook">📖 Add to family recipes</button>' : ''}
+        </div>
+        <dl class="facts">
+          ${r.prepTime ? `<div><dt>Prep</dt><dd>${esc(r.prepTime)}</dd></div>` : ''}
+          ${r.cookTime ? `<div><dt>Cook</dt><dd>${esc(r.cookTime)}</dd></div>` : ''}
+          <div><dt>Servings</dt><dd class="scaler"><button id="sdown" aria-label="Fewer servings">−</button><span id="serv">${baseServ ? Math.round(baseServ * scale * 10) / 10 : (scale === 1 ? '1×' : formatQty(scale) + '×')}</span><button id="sup" aria-label="More servings">+</button></dd></div>
+        </dl>
+      </header>
+      ${r.image ? `<section class="panel"><button class="card-photo" id="timg" aria-label="Zoom photo"><img src="${esc(r.image)}" alt="${esc(r.title)}"></button></section>` : ''}
+      <section class="panel">
+        <div class="panel-head"><h2>Ingredients</h2>
+          <div class="seg" role="group" aria-label="Units"><button class="${S.gramsOnly ? '' : 'on'}" data-units="orig">Cups &amp; spoons</button><button class="${S.gramsOnly ? 'on' : ''}" data-units="g">Grams</button></div>
+        </div>
+        <ul class="ings">${ingHtml || `<li class="muted">No ingredients yet.${page ? ' See the full recipe page above.' : ''}</li>`}</ul>
+        ${ings.length ? '<button class="btn primary" id="togrocery">🛒 Add checked items to grocery list</button>' : ''}
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Steps</h2>${(r.steps || []).length ? '<button class="btn primary" id="cook">▶ Cook mode</button>' : ''}</div>
+        <ol class="steps">${(r.steps || []).map((s, i) => `<li><button class="step" data-step="${i}" aria-pressed="false"><span class="n">${i + 1}</span><span>${esc(s)}</span></button></li>`).join('') || '<li class="muted">No steps yet.</li>'}</ol>
+      </section>
+      ${r.notes ? `<section class="panel notes"><h2>Notes</h2><p class="pre">${esc(r.notes)}</p></section>` : ''}
+      ${mine ? '<p class="center"><button class="btn danger" id="tdel">Remove from my list</button></p>' : ''}
+    </article>`;
+  const setScale = (k) => { S.scale[key] = Math.max(0.25, k); renderTry(id); };
+  const step = baseServ ? 1 / baseServ : 0.5;
+  $('#sdown').onclick = () => setScale(Math.round((scale - step) * 1000) / 1000);
+  $('#sup').onclick = () => setScale(Math.round((scale + step) * 1000) / 1000);
+  $$('[data-units]').forEach((b) => b.onclick = () => { S.gramsOnly = b.dataset.units === 'g'; renderTry(id); });
+  $$('[data-step]').forEach((b) => b.onclick = () => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'));
+  const im = $('#timg'); if (im) im.onclick = () => lightbox({ data: r.image, caption: r.title });
+  const tg = $('#togrocery');
+  if (tg) tg.onclick = async () => {
+    const chosen = $$('[data-ing]').filter((c) => c.checked).map((c) => ings[+c.dataset.ing]);
+    S.grocery = addToList(S.grocery, chosen, r.title, scale);
+    await guard(() => S.store.saveGrocery(S.grocery));
+    toast(`Added ${chosen.length} item${chosen.length === 1 ? '' : 's'} to your grocery list`);
+  };
+  const cook = $('#cook'); if (cook) cook.onclick = () => cookMode(r, scale);
+  $('#tshare').onclick = () => shareTry(r, scale);
+  const tr = $('#tried'); if (tr) tr.onclick = () => guard(() => S.store.patchTry(r.id, { tried: !r.tried, triedAt: r.tried ? null : Date.now() }), r.tried ? 'Marked as not tried' : 'Nice! Marked as tried');
+  const fam = $('#tfam');
+  if (fam) fam.onclick = () => {
+    if (!r.shared && !confirm('Share this recipe with your family? Everyone in the family app will be able to see it in their To try tab.')) return;
+    guard(() => S.store.patchTry(r.id, { shared: !r.shared }), r.shared ? 'Now only you can see it' : 'Shared with the family');
+  };
+  const tb = $('#tobook');
+  if (tb) tb.onclick = async () => {
+    if (!confirm(`Add "${r.title}" to the family recipe book? Everyone in the family will see it there.`)) return;
+    const { id: _i, createdAt, createdBy, updatedAt, shared, tried, triedAt, image, creator, sourceUrl, recipeUrl, ...rest } = r;
+    const src = [creatorText(r), safeUrl(recipeUrl) || safeUrl(sourceUrl)].filter(Boolean).join(' · ');
+    const rid = await guard(() => S.store.saveRecipe({ ...blankRecipe(), ...rest, source: rest.source || src, favorites: {} }));
+    if (!rid) return;
+    if (image) { const pid = await guard(() => S.store.addPhoto(rid, { data: image, kind: 'dish', caption: creatorText(r) ? 'Photo from ' + creatorText(r) : '' })); if (pid) await guard(() => S.store.patchRecipe(rid, { coverPhotoId: pid })); }
+    toast('Added to the family recipes ✓');
+    go('#/r/' + rid);
+  };
+  const del = $('#tdel');
+  if (del) del.onclick = async () => { if (confirm(`Remove "${r.title}" from your To try list?`)) { await guard(() => S.store.deleteTry(r.id), 'Removed'); go('#/try'); } };
+}
+async function shareTry(r, scale) {
+  const link = safeUrl(r.recipeUrl) || safeUrl(r.sourceUrl);
+  const text = recipeAsText({ ...r, createdBy: null }, scale).replace(/\n— shared by .*$/, '') + (creatorText(r) ? `\n\nRecipe from ${creatorText(r)}` : '');
+  if (navigator.share) { try { await navigator.share({ title: r.title, text, ...(link ? { url: link } : {}) }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(text + (link ? '\n\n' + link : '')); toast('Recipe copied — paste it in a text or email'); }
+  catch { prompt('Copy this recipe:', text); }
+}
+// Add a recipe to try by hand: paste the post's link and its caption (or a recipe page's text).
+function renderTryAdd() {
+  view.innerHTML = `
+    <h1 class="page-title">Add a recipe to try</h1>
+    <section class="panel">
+      <label>Link to the post or recipe<input id="ta-url" type="url" placeholder="https://www.instagram.com/p/…" autocomplete="off"></label>
+      <label>Recipe text<textarea id="ta-text" rows="12" placeholder="Paste the caption or the recipe here: title, ingredients and steps."></textarea></label>
+      <p class="muted small">On Instagram: tap ⋯ on the post → <b>Copy link</b>, then press and hold the caption to copy it. If the caption says “recipe at the link in bio”, open that page and copy the recipe from there.</p>
+      <div class="cover-row"><img id="ta-prev" class="cover-prev" alt="Picture" hidden><button type="button" class="btn" id="ta-pic">📷 Add a picture (screenshot is fine)</button></div>
+      <p class="btn-row"><button class="btn primary" id="ta-go">Make recipe ›</button> <a class="btn" href="#/tnew">Type it in instead</a></p>
+    </section>
+    <p class="muted small center">Tip: you can also ask Claude to pull new recipes from your Instagram saves and messages. It sends you a link that adds them here.</p>`;
+  let pic = null;
+  $('#ta-pic').onclick = async () => {
+    const f = await pickFile('image/*'); if (!f) return;
+    pic = await guard(() => compressImage(f, 1200, 0.8));
+    if (pic) { $('#ta-prev').src = pic; $('#ta-prev').hidden = false; }
+  };
+  $('#ta-go').onclick = async () => {
+    const url = safeUrl($('#ta-url').value);
+    const text = $('#ta-text').value;
+    if (!text.trim() && !url) { toast('Paste a link or the recipe text first.'); return; }
+    const p = parseRecipeText(text);
+    const handle = (url.match(/instagram\.com\/([A-Za-z0-9._]+)\/?(?:$|\?)/) || [])[1] || (text.match(/@([A-Za-z0-9._]{2,30})/) || [])[1] || '';
+    const { courseHint, ...rest } = p;
+    const d = { ...blankRecipe(), ...rest, ingredients: p.ingredients.map(({ raw, ...g }) => g), _try: true, creator: handle && !['p', 'reel', 'reels'].includes(handle) ? '@' + handle : '', sourceUrl: url, recipeUrl: p.source && p.source !== url ? safeUrl(p.source) : '', source: '' };
+    d.title = d.title.replace(/\s*(?:by|from|via)?\s*@[A-Za-z0-9._]+\s*$/i, '').trim();
+    d.category = detectCourse(d);
+    if (pic) { d._cover = pic; d.thumb = await compressImage(pic, 640, 0.7); }
+    S.draft = d;
+    go('#/tnew');
+  };
+}
+// "#/import-tries/<key>": recipes Claude gathered for you, kept encrypted in tries.enc.
+// Recipes you already have (same post link or same title) are skipped, so the same link can be used again.
+const TRY_IMPORT_KEY = 'family-recipes-import-tries';
+const pendingTryImport = {
+  get() { try { return sessionStorage.getItem(TRY_IMPORT_KEY) || S.tryImportKey || ''; } catch { return S.tryImportKey || ''; } },
+  set(v) { S.tryImportKey = v; try { if (v) sessionStorage.setItem(TRY_IMPORT_KEY, v); else sessionStorage.removeItem(TRY_IMPORT_KEY); } catch { /* private mode */ } },
+};
+async function runTryImport() {
+  const key = pendingTryImport.get();
+  pendingTryImport.set('');
+  if (!key || S.tryImporting) return;
+  S.tryImporting = true;
+  view.innerHTML = '<p class="center muted loading">Adding your recipes to try…</p>';
+  try {
+    const buf = new Uint8Array(await (await fetch('tries.enc', { cache: 'no-store' })).arrayBuffer());
+    const raw = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    const ck = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(0, 12) }, ck, buf.slice(12));
+    const pack = JSON.parse(new TextDecoder().decode(plain));
+    const list = (Array.isArray(pack.recipes) ? pack.recipes : []).slice(0, 300);
+    const mine = S.tries.filter(isMyTry);
+    const have = new Set(mine.flatMap((r) => [safeUrl(r.sourceUrl), String(r.title || '').toLowerCase()]).filter(Boolean));
+    let added = 0, skipped = 0;
+    // packs list the newest first; save the oldest first so the newest end up on top
+    for (const [i, d] of [...list].reverse().entries()) {
+      view.innerHTML = `<p class="center muted loading">Adding your recipes to try… ${i + 1} of ${list.length}</p>`;
+      const t = tryFromPack(d || {});
+      if (have.has(t.sourceUrl) || have.has(t.title.toLowerCase())) { skipped++; continue; }
+      if (t.image) { try { t.image = await compressImage(t.image, 1200, 0.8); t.thumb = await compressImage(t.image, 640, 0.7); } catch { t.image = ''; } }
+      if (await guard(() => S.store.saveTry(t))) { added++; have.add(t.sourceUrl); have.add(t.title.toLowerCase()); }
+    }
+    toast(`Added ${added} recipe${added === 1 ? '' : 's'} to try${skipped ? ` (${skipped} you already had)` : ''} ✓`, 6000);
+  } catch (e) {
+    console.error(e);
+    toast('That link didn\'t work. Ask Claude for a new one.', 6000);
+  }
+  S.tryImporting = false;
+  go('#/try');
+}
+// One recipe from an import pack -> a To try recipe (plain, length-limited values only).
+function tryFromPack(d) {
+  const str = (v, n = 2000) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, n);
+  const lines = (v) => (Array.isArray(v) ? v : str(v, 20000).split('\n')).map((x) => str(x, 600).trim()).filter(Boolean).slice(0, 100);
+  const course = COURSES.find(([v, l]) => [v, l].map((x) => x.toLowerCase()).includes(str(d.course).toLowerCase()));
+  let section = '';
+  const ingredients = [];
+  for (const l of lines(d.ingredients)) {
+    const h = l.match(/^#+\s*(.+?):?$/) || (/:$/.test(l) && l.split(' ').length <= 6 ? [null, l.replace(/:$/, '')] : null);
+    if (h) { section = h[1].replace(/^for (the )?/i, '').trim(); continue; }
+    const { raw, ...g } = parseIngredientLine(l);
+    ingredients.push({ ...g, section });
+  }
+  const t = {
+    ...blankRecipe(),
+    title: str(d.title, 200) || 'Recipe to try',
+    description: str(d.description, 800),
+    servings: parseNumber(str(d.servings, 10)) || null,
+    prepTime: str(d.prepTime, 40),
+    cookTime: str(d.cookTime || d.totalTime, 40),
+    tags: lines(d.tags).slice(0, 8).map((x) => x.slice(0, 30)),
+    notes: str(d.notes, 4000),
+    steps: lines(d.steps),
+    ingredients,
+    creator: str(d.creator, 80),
+    sourceUrl: safeUrl(str(d.sourceUrl, 500)),
+    recipeUrl: safeUrl(str(d.recipeUrl, 500)),
+    shared: false,
+    tried: false,
+    image: typeof d.image === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(d.image) && d.image.length < 3000000 ? d.image : '',
+  };
+  t.category = course ? course[0] : detectCourse(t);
+  return t;
+}
+
 async function handlePhase(p) {
   if (p.phase === 'notmember' && pendingInvite.get()) {
     const code = pendingInvite.get();
@@ -1294,6 +1592,9 @@ async function boot() {
   // "#/import/<key>": a one-tap link that loads the encrypted family starter recipes
   const k = location.hash.match(/^#\/import\/([A-Za-z0-9_-]{40,60})$/);
   if (k) { pendingImport.set(k[1]); history.replaceState(null, '', location.pathname + location.search + '#/'); }
+  // "#/import-tries/<key>": a link that adds recipes Claude gathered (e.g. from Instagram) to your To try list
+  const kt = location.hash.match(/^#\/import-tries\/([A-Za-z0-9_-]{40,60})$/);
+  if (kt) { pendingTryImport.set(kt[1]); history.replaceState(null, '', location.pathname + location.search + '#/try'); }
   S.store = firebaseConfig ? new FirebaseStore(firebaseConfig) : new LocalStore();
   let phase;
   try { phase = await S.store.init((p) => handlePhase(p)); }

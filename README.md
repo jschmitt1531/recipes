@@ -14,6 +14,7 @@ A shared family recipe book that works like an app on phones, tablets and comput
 - **Grocery list:** tick the ingredients you need and tap *Add to grocery list*. Amounts from different recipes are combined (including grams) and sorted by store aisle. Share the list by text.
 - **Family access levels:** Owner, Editor, Contributor and Viewer (see below).
 - **Works offline** once it has been opened, and can be installed on the home screen.
+- **Recipes to try:** the 🍂 *To try* tab is each person's own list of recipes they want to try (from Instagram, websites, friends). Only you see it. *Share* sends a recipe by text or email, *Share with family* lets the family see it, *Mark as tried* keeps track, and *Add to family recipes* copies it into the family book. Add one by pasting a link and the caption, or open an import link Claude made (`#/import-tries/<key>`, which reads the encrypted `tries.enc`; recipes you already have are skipped).
 - **Backup:** download every recipe, comment and photo as one file.
 
 ## Try it
@@ -77,7 +78,8 @@ These are enforced by `firestore.rules` on Google's servers, not just hidden in 
 | `js/grocery.js` | Combining ingredients and sorting them by aisle |
 | `js/importers.js` | Photo reading (Tesseract.js) with orientation, shadow and dark-box handling; Word (mammoth.js); image compression |
 | `js/ocr-layout.js` | Rebuilds recipe text from the photo reader's word positions: columns, title, junk, fraction and unit repairs |
-| `firestore.rules` | Security rules for the shared database |
+| `firestore.rules` | Security rules for the shared database (re-publish it in the Firebase console after it changes) |
+| `tries.enc` | Encrypted recipes-to-try pack, opened only with its import link |
 | `sw.js`, `manifest.webmanifest`, `icon*.{svg,png}` | Offline support and home-screen install |
 | Testing | Set `emulator: true` in the config to point the app at the local Firebase emulators |
 | `tests/run.mjs` | Tests for parsing, units, weights and the grocery list: `node tests/run.mjs` |
