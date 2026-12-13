@@ -27,9 +27,11 @@ function keepWord(w, bodyH = 0) {
   // big text (titles) is often read correctly but with low confidence
   if (bodyH && w.y1 - w.y0 >= bodyH * 1.6 && realWord(t) && w.conf >= 20) return true;
   if (w.conf >= 60) return true;
+  // unit words have no vowels and are often read with low confidence ("Tbsp", misread "rbsps")
+  if (/^(?:[tTrlI1]b(?:l|s)?sps?|tbsps?|tsps?|oz|lbs?|Tbs|tbs)\.?$/i.test(t)) return true;
   if (/^[\d½¼¾⅓⅔⅛/.,-]+$/.test(t) && w.conf >= 20) return true; // numbers are often read with low confidence
   if (realWord(t) && w.conf >= 30) return true;
-  if (/^(&|-|or|of|to|a|an|in|oz|lb|lbs|c\.|t\.|g)$/i.test(t) && w.conf >= 30) return true;
+  if (/^(&|-|or|of|to|a|an|in|oz|lb|lbs|c\.|t\.)$/i.test(t) && w.conf >= 30) return true;
   return false;
 }
 function lineIsJunk(text, conf) {
@@ -79,12 +81,19 @@ function toSegments(lines) {
       const conf = cur.reduce((s, w) => s + w.conf, 0) / cur.length;
       // doubtful words in the same row as confidently read text get the benefit of the doubt
       if (!lineIsJunk(text, Math.max(conf, lineConf >= 75 && cur.some((w) => realWord(w.text)) ? 55 : 0))) {
+        // vertical extent from the typical word, so a tall icon mark doesn't stretch the line
         segs.push({ text, conf, x0: Math.min(...cur.map((w) => w.x0)), x1: Math.max(...cur.map((w) => w.x1)),
-          y0: Math.min(...cur.map((w) => w.y0)), y1: Math.max(...cur.map((w) => w.y1)), h, charW });
+          ...(() => { // words of normal height only: ignore broken tiny boxes and tall icon marks
+            const ok = cur.filter((w) => w.y1 - w.y0 >= h * 0.5 && w.y1 - w.y0 <= h * 1.6);
+            const use = ok.length ? ok : cur;
+            return { y0: Math.min(...use.map((w) => w.y0)), y1: Math.max(...use.map((w) => w.y1)) };
+          })(), h, charW });
       }
     };
     for (let i = 1; i < ws.length; i++) {
-      if (ws[i].x0 - ws[i - 1].x1 > gapLimit || (brokenBefore.has(ws[i]) && ws[i].x0 - ws[i - 1].x1 > charW * 1.5)) { flush(); cur = [ws[i]]; } else cur.push(ws[i]);
+      const gap = ws[i].x0 - ws[i - 1].x1;
+      const afterNumber = /^[\d½¼¾⅓⅔⅛/.,-]+$/.test(ws[i - 1].text) && gap < charW * 7; // "2   Tbsps Tomato"
+      if (!afterNumber && (gap > gapLimit || (brokenBefore.has(ws[i]) && gap > charW * 1.5))) { flush(); cur = [ws[i]]; } else cur.push(ws[i]);
     }
     flush();
   }
@@ -213,6 +222,7 @@ const BOILERPLATE = [
   /^(blue apron|hellofresh|home chef|green chef|factor)$/i,
   /^(premium|new|quick|easy|vegetarian|fan favorite|wellness|calorie-smart|carb-conscious|family|chef's choice)$/i,
   /serve a bottle of|wine pairing|rich & decadent|^wine$/i, /your photos with|#blue/i, /^ingredient in focus$|^technique to highlight$/i,
+  /swapped for|customized ingredients|ped for$/i,
   /blue apron app|^cook\s?along|^on the app$|manage and track|^serve with blue apron|current tab in the|instructions tailored|quantities may vary|doesn't just help you|^recipes with step-by-step|preferences\. download/i,
   /deliveries|hub for|cooking inspiration|thousands of recipes|how-to videos|tailored to your|meal's preferences|download it from/i,
 ];
@@ -237,6 +247,7 @@ export function repairLine(line) {
   s = s.replace(/^(?:\S{1,3}\s+){1,3}(?=\d+\s+\p{Lu}\p{Ll}{2,})/u, (m) => (/^\d+\s+(?:oz|lb|g|cups?|tsp|tbsp)\s+$/i.test(m) ? m : ''));
   s = s.replace(/^(\d)(?=\p{Lu}\p{Ll})/u, '$1 ');
   s = s.replace(/(\p{L})['’¹²³*]+$/u, '$1'); // footnote marks: "Italian Seasoning'"
+  s = s.replace(/\s+[©®@e]$/u, '').replace(/\s+[©®]\s+/gu, ' '); // customised-item icons: "Ground Beef ©"
   s = s.replace(/^(?:v4|V4)\s+/, '¼ ').replace(/^(?:v2|V2)\s+/, '½ ');
   // units glued to numbers or misread: "%1b" "1b" "Ib" -> lb, "10z" -> "1 oz"
   s = s.replace(/(\d|[½¼¾⅓⅔%])\s*[1Il]b\b\.?/g, '$1 lb');
@@ -244,6 +255,9 @@ export function repairLine(line) {
   s = s.replace(/(\d)-0z\b/g, '$1-oz');
   s = s.replace(/^(?:34|3\/4)\s+(?=(?:lb|cups?|tsp|tbsp|oz)\b)/, '¾ ');
   s = s.replace(/(\d)\s*(?:Tbsps?|tbsps?)\b/g, '$1 Tbsp');
+  s = s.replace(/(^|\s)[rlI1]bsps?\b/g, '$1Tbsp');
+  // ¼ / ½ misread as "14" / "12" right before a small kitchen unit
+  s = s.replace(/^14\s+(?=(?:cups?|tsp|tbsp|teaspoons?|tablespoons?)\b)/i, '¼ ').replace(/^12\s+(?=(?:cups?|tsp|tbsp|teaspoons?|tablespoons?)\b)/i, '½ ');
   s = s.replace(/(^|\s)[lI|](?=\s+(?:cups?|tbsp|tsp|tablespoons?|teaspoons?|lb|oz|egg|cloves?|cans?|large|medium|small|stick)\b)/gi, '$11');
   s = s.replace(/(\d)O(?=°|\s*degrees|\b)/g, '$10');
   // card headers: "20-30 MINS" -> time, "2 SERVINGS" -> servings
@@ -254,7 +268,7 @@ export function repairLine(line) {
   if (site) s = 'Source: ' + site[1].toLowerCase();
   return s.replace(/\s{2,}/g, ' ').trim();
 }
-const isBoilerplate = (s) => BOILERPLATE.some((re) => re.test(s));
+const isBoilerplate = (s) => { const t = s.replace(/[’‘]/g, "'"); return BOILERPLATE.some((re) => re.test(t)); };
 
 // ---------------------------------------------------------------------- main
 export function layoutText(lines, page) {
@@ -308,14 +322,17 @@ export function layoutText(lines, page) {
   const seenW = new Set();
   const title = titleSegs.map((s) => s.text).join(' ').split(/\s+/).filter((w) => {
     const k = w.toLowerCase().replace(/[^\p{L}]/gu, '');
-    if (k.length >= 4 && seenW.has(k)) return false;
+    if (k.length >= 4 && (seenW.has(k) || [...seenW].some((e) => e.length > k.length && e.endsWith(k)))) return false;
     if (seenW.size && /^[^\p{L}&]{1,2}$/u.test(w)) return false;
     seenW.add(k); return true;
-  }).join(' ').replace(/[.,:;|]+$/, '').trim();
+  }).join(' ').replace(/(&\s*)+&/g, '&').replace(/[.,:;|]+$/, '').trim();
   // Small print at the bottom of meal-kit cards: drop everything from the first footer line down.
   const FOOTER = /nutrition information|full nutrition|view full|see full recipe|in the current tab|instant-read thermometer|produced in a facility|crustacean|food safety|handling information|ingredient packaging|share your photos|blog\.blu|contains: see/i;
   const footerY = Math.min(Infinity, ...segs.filter((s) => s.y0 > page.height * 0.7 && FOOTER.test(s.text)).map((s) => s.y0));
-  const rest = segs.filter((s) => !titleSegs.includes(s) && s.y0 < footerY - s.h * 0.5);
+  let rest = segs.filter((s) => !titleSegs.includes(s) && s.y0 < footerY - s.h * 0.5);
+  // meal-kit app advert sidebar: everything under a "Cook along" heading in that column
+  const ad = rest.find((s) => /^cook\s?along\b/i.test(s.text));
+  if (ad) rest = rest.filter((s) => !(s.y0 >= ad.y0 - 2 && s.x1 > ad.x0 - ad.h && s.x0 < ad.x0 + (ad.x1 - ad.x0) * 3));
   const gutters = findGutters(rest, page.width);
   const groups = orderSegments(rest, gutters);
 
@@ -341,4 +358,4 @@ export function linesFromBlocks(blocks) {
 }
 
 // for tests
-export const _internals = { toSegments, findGutters };
+export const _internals = { toSegments, findGutters, orderSegments, columnText };

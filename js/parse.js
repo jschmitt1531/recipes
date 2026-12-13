@@ -79,6 +79,8 @@ export function looksLikeIngredient(line) {
   const s = cleanLine(line).replace(/^\s*(?:[-•*·▪●○◦–—]|\[\s?\]|☐)\s*/, '');
   if (!s || s.length > 90) return false;
   if (/^\d{3}\s*(°|degrees|deg\b|f\b|for\b)/i.test(s)) return false;
+  // a number followed by a sentence word is prose, not an amount ("4 the meatballs, giving them")
+  if (/^[\d½¼¾⅓⅔]+\s+(the|and|of|to|with|for|in|on|at|is|are|it|this|that|from|by|as)\b/i.test(s)) return false;
   if (/[a-z]\.\s+[A-Z]/.test(s) && s.split(' ').length > 6) return false;
   if (QTY_RE.test(s) && !/^\d+[.)]\s/.test(s) && !/^\d+\s*(minutes?|mins?|hours?|hrs?|degrees|°)/i.test(s)) return true;
   if (/^(a|an)\s+(pinch|dash|handful|few)\b/i.test(s) || /^(pinch|dash|handful)\s+of\b/i.test(s)) return true;

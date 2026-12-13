@@ -261,7 +261,7 @@ export async function ocrImage(file, onProgress, opts = {}) {
     // Small print (meal-kit cards photographed from a distance) is enlarged a lot; normal print
     // is read near the photo's own size, which measured best on real family photos.
     const ownLong = Math.max(img.width, img.height);
-    const longSide = best.textH && best.textH <= 8 ? 3000 : Math.max(1800, Math.min(2400, ownLong));
+    const longSide = opts.longSide || (!best.textH ? Math.max(1800, Math.min(2400, ownLong)) : best.textH <= 8 ? 3000 : best.textH <= 10 ? Math.max(2400, Math.min(3000, ownLong)) : Math.max(1800, Math.min(2400, ownLong)));
     const photo = rotated(photoCanvas(img, longSide, longSide), best.deg);
     const prepared = evenOutLight(photo);
     progressCb = (p) => say(p, 'Reading the recipe…');
@@ -272,7 +272,11 @@ export async function ocrImage(file, onProgress, opts = {}) {
     for (const box of prepared.darkBoxes || []) {
       const inside = (l) => { const ws = l.words; if (!ws.length) return false; const cx = (ws[0].x0 + ws[ws.length - 1].x1) / 2, cy = (ws[0].y0 + ws[0].y1) / 2; return cx > box.x && cx < box.x + box.w && cy > box.y && cy < box.y + box.h; };
       const extra = await readDarkBox(worker, photo, box);
-      if (extra.some((l) => l.words.some((wd) => wd.conf >= 70 && /\p{L}{3,}/u.test(wd.text)))) lines = lines.filter((l) => !inside(l)).concat(extra);
+      // Use the reversed reading only if it reads better than the normal one for that area
+      // (in a dim photo white paper looks grey and can be mistaken for a dark box).
+      const score = (ls) => ls.reduce((n, l) => n + l.words.filter((wd) => wd.conf >= 70 && /\p{L}{3,}/u.test(wd.text)).reduce((m, wd) => m + wd.text.length, 0), 0);
+      const mainScore = score(lines.filter(inside)), extraScore = score(extra);
+      if (extraScore > 0 && extraScore > mainScore * 1.2) lines = lines.filter((l) => !inside(l)).concat(extra);
     }
     const { text, title } = layoutText(lines, { width: prepared.width, height: prepared.height });
     return { text, title, confidence: Math.round(data.confidence || 0), rotation: best.deg, sizing: { textH20: best.textH, textH50: best.textH50, longSide }, lines, page: { width: prepared.width, height: prepared.height } };
